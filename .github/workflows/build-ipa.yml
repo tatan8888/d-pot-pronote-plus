@@ -38,7 +38,7 @@ jobs:
           security list-keychain -d user -s $KEYCHAIN_PATH
 
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          echo -n "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode -o ~/Library/MobileDevice/Provisioning\ Profiles/profile.mobileprovision
+          echo -n "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode -o ~/Library/MobileDevice/Provisioning\ Profiles/1c32f414-e1f0-4309-9226-ed76f6b6398a.mobileprovision
 
       - name: Archive & Export IPA
         working-directory: ios
@@ -50,7 +50,9 @@ jobs:
             -scheme PronotePlus \
             -configuration Release \
             -archivePath $RUNNER_TEMP/PronotePlus.xcarchive \
-            DEVELOPMENT_TEAM="$APPLE_TEAM_ID"
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            PROVISIONING_PROFILE_SPECIFIER="1c32f414-e1f0-4309-9226-ed76f6b6398a"
 
           cat <<EOF > $RUNNER_TEMP/ExportOptions.plist
           <?xml version="1.0" encoding="UTF-8"?>

@@ -11,7 +11,7 @@ targets:
       - path: PronotePlus
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.pronoteplus.app
+        PRODUCT_BUNDLE_IDENTIFIER: app.spring730.garlic3519
         INFOPLIST_FILE: PronotePlus/Info.plist
         CODE_SIGN_ENTITLEMENTS: PronotePlus/PronotePlus.entitlements
         SWIFT_VERSION: "5.9"
