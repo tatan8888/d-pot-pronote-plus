@@ -61,7 +61,7 @@ jobs:
           <plist version="1.0">
           <dict>
               <key>method</key>
-              <string>ad-hoc</string>
+              <string>release-testing</string>
               <key>teamID</key>
               <string>$APPLE_TEAM_ID</string>
           </dict>
