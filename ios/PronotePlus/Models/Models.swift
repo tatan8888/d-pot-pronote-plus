@@ -1,0 +1,134 @@
+import Foundation
+
+struct AuthStatusResponse: Codable {
+    let connected: Bool
+    let studentName: String?
+    let schoolName: String?
+    let className: String?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case connected
+        case studentName = "student_name"
+        case schoolName = "school_name"
+        case className = "class_name"
+        case error
+    }
+}
+
+struct DashboardResponse: Codable {
+    let studentName: String
+    let overallAverage: String
+    let nextLessons: [LessonItem]
+    let upcomingHomework: [HomeworkItem]
+    let unreadNotifications: Int
+
+    enum CodingKeys: String, CodingKey {
+        case studentName = "student_name"
+        case overallAverage = "overall_average"
+        case nextLessons = "next_lessons"
+        case upcomingHomework = "upcoming_homework"
+        case unreadNotifications = "unread_notifications"
+    }
+}
+
+struct GradesResponse: Codable {
+    let currentPeriod: String
+    let periods: [PeriodItem]
+
+    enum CodingKeys: String, CodingKey {
+        case currentPeriod = "current_period"
+        case periods
+    }
+}
+
+struct PeriodItem: Codable, Identifiable {
+    let id: String
+    let name: String
+    let overallAverage: String
+    let classOverallAverage: String
+    let grades: [GradeItem]
+    let averages: [SubjectAverageItem]
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, grades, averages
+        case overallAverage = "overall_average"
+        case classOverallAverage = "class_overall_average"
+    }
+}
+
+struct GradeItem: Codable, Identifiable {
+    let id: String
+    let subject: String
+    let grade: String
+    let gradeNum: Double?
+    let outOf: String
+    let outOfNum: Double
+    let coefficient: Double
+    let average: String
+    let comment: String
+    let date: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, subject, grade, coefficient, average, comment, date
+        case gradeNum = "grade_num"
+        case outOf = "out_of"
+        case outOfNum = "out_of_num"
+    }
+}
+
+struct SubjectAverageItem: Codable, Identifiable {
+    var id: String { subject }
+    let subject: String
+    let student: String
+    let studentNum: Double?
+    let classAverage: String
+
+    enum CodingKeys: String, CodingKey {
+        case subject, student
+        case studentNum = "student_num"
+        case classAverage = "class_average"
+    }
+}
+
+struct TimetableResponse: Codable {
+    let lessons: [LessonItem]
+}
+
+struct LessonItem: Codable, Identifiable {
+    let id: String
+    let subject: String
+    let teacher: String
+    let room: String
+    let start: String
+    let end: String
+    let cancelled: Bool
+    let status: String
+}
+
+struct HomeworkItem: Codable, Identifiable {
+    let id: String
+    let subject: String
+    let description: String
+    let date: String
+    let done: Bool
+}
+
+struct NotificationsResponse: Codable {
+    let notifications: [NotificationItem]
+}
+
+struct NotificationItem: Codable, Identifiable {
+    let id: Int
+    let category: String
+    let title: String
+    let body: String
+    let createdAt: String
+    let isRead: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, category, title, body
+        case createdAt = "created_at"
+        case isRead = "is_read"
+    }
+}
