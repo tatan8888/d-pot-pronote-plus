@@ -64,6 +64,13 @@ jobs:
               <string>release-testing</string>
               <key>teamID</key>
               <string>$APPLE_TEAM_ID</string>
+              <key>signingStyle</key>
+              <string>manual</string>
+              <key>provisioningProfiles</key>
+              <dict>
+                  <key>app.spring730.garlic3519</key>
+                  <string>1c32f414-e1f0-4309-9226-ed76f6b6398a</string>
+              </dict>
           </dict>
           </plist>
           EOF
