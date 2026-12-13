@@ -2,7 +2,7 @@ name: PronotePlus
 options:
   bundleIdPrefix: com.pronoteplus
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "16.0"
 targets:
   PronotePlus:
     type: application

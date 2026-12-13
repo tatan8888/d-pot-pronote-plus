@@ -8,7 +8,17 @@ struct TimetableView: View {
         NavigationStack {
             Group {
                 if lessons.isEmpty {
-                    ContentUnavailableView("Aucun cours", systemImage: "calendar", description: Text("Votre emploi du temps apparaîtra ici."))
+                    VStack(spacing: 12) {
+                        Image(systemName: "calendar")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("Aucun cours")
+                            .font(.headline)
+                        Text("Votre emploi du temps apparaîtra ici.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding()
                 } else {
                     List(lessons) { lesson in
                         HStack {

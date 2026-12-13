@@ -87,7 +87,18 @@ struct GradesView: View {
                         }
                     }
                 } else {
-                    ContentUnavailableView("Aucune note", systemImage: "chart.bar", description: Text("Connectez votre compte Pronote pour voir vos notes."))
+                    VStack(spacing: 12) {
+                        Image(systemName: "chart.bar")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("Aucune note")
+                            .font(.headline)
+                        Text("Connectez votre compte Pronote pour voir vos notes.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding()
                 }
             }
             .navigationTitle("Notes")

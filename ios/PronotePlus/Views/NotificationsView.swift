@@ -17,7 +17,17 @@ struct NotificationsView: View {
         NavigationStack {
             Group {
                 if items.isEmpty {
-                    ContentUnavailableView("Aucune notification", systemImage: "bell.slash", description: Text("Les alertes Pronote apparaîtront ici."))
+                    VStack(spacing: 12) {
+                        Image(systemName: "bell.slash")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("Aucune notification")
+                            .font(.headline)
+                        Text("Les alertes Pronote apparaîtront ici.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding()
                 } else {
                     List(items) { item in
                         VStack(alignment: .leading, spacing: 4) {
