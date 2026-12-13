@@ -18,6 +18,18 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Generate AppIcon PNG
+        run: |
+          python3 -c '
+          import struct, zlib
+          w, h = 1024, 1024
+          raw = b"".join(b"\x00" + b"\x4f\x46\xe5" * w for _ in range(h))
+          def chunk(t, d):
+              return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+          open("ios/PronotePlus/Assets.xcassets/AppIcon.appiconset/AppIcon.png", "wb").write(png)
+          '
+
       - name: Generate Xcode project
         working-directory: ios
         run: xcodegen generate
