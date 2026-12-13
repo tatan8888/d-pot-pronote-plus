@@ -48,6 +48,7 @@ jobs:
           echo -n "$IOS_CERTIFICATE_BASE64" | base64 --decode -o $RUNNER_TEMP/cert.p12
           security import $RUNNER_TEMP/cert.p12 -P "$IOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
           security list-keychain -d user -s $KEYCHAIN_PATH
+          security set-key-partition-list -S apple-tool:,apple: -s -k "temp_password" $KEYCHAIN_PATH
 
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           echo -n "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode -o ~/Library/MobileDevice/Provisioning\ Profiles/1c32f414-e1f0-4309-9226-ed76f6b6398a.mobileprovision
@@ -60,6 +61,7 @@ jobs:
           xcodebuild archive \
             -project PronotePlus.xcodeproj \
             -scheme PronotePlus \
+            -sdk iphoneos \
             -configuration Release \
             -archivePath $RUNNER_TEMP/PronotePlus.xcarchive \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
@@ -91,6 +93,16 @@ jobs:
             -archivePath $RUNNER_TEMP/PronotePlus.xcarchive \
             -exportPath $RUNNER_TEMP/ipa \
             -exportOptionsPlist $RUNNER_TEMP/ExportOptions.plist
+
+      - name: Verify IPA Signature & Structure
+        run: |
+          unzip -q "$RUNNER_TEMP/ipa/PronotePlus.ipa" -d "$RUNNER_TEMP/ipa_verify"
+          APP_PATH="$RUNNER_TEMP/ipa_verify/Payload/PronotePlus.app"
+          plutil -lint "$APP_PATH/Info.plist"
+          lipo -info "$APP_PATH/PronotePlus"
+          codesign -v --verbose=4 "$APP_PATH"
+          codesign -d --entitlements :- "$APP_PATH"
+          test -f "$APP_PATH/embedded.mobileprovision"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
