@@ -149,7 +149,10 @@ final class PronoteWire {
         guard attributes["http"] != "true" else {
             throw PronoteFailure("Cette installation Pronote exige un transport non pris en charge.")
         }
-        root = url.deletingLastPathComponent()
+        var rootComponents = URLComponents(url: url.deletingLastPathComponent(), resolvingAgainstBaseURL: false)
+        rootComponents?.query = nil
+        rootComponents?.fragment = nil
+        root = rootComponents?.url
         encrypted = ["true", "1"].contains(attributes["CrA"]?.lowercased() ?? "")
         compressed = ["true", "1"].contains(attributes["CoA"]?.lowercased() ?? "")
         let random = Data((0..<16).map { _ in UInt8.random(in: .min ... .max) })

@@ -242,6 +242,10 @@ struct ContentView: View {
                 if let dashboard {
                     SharedSchedule.save(dashboard.nextLessons)
                     await live.update(dashboard.nextLessons)
+                    if let week: TimetableResponse = try? await api.fetch("/timetable?days=7") {
+                        SharedSchedule.save(week.lessons)
+                        await live.update(week.lessons)
+                    }
                 }
             case .grades: grades = try await api.fetch("/grades")
             case .timetable:

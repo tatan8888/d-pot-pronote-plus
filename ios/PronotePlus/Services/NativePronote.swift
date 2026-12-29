@@ -176,7 +176,7 @@ final class NativePronote {
         wire = nil
         invalidate()
         for key in ["native.snapshots", "native.alerts", "native.alertSequence", "native.lessonDetails",
-                    "native.horizon", "notification_cursor_"] {
+                    "native.horizon", "native.notificationCursor"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         SharedSchedule.clear()

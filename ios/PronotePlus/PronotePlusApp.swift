@@ -72,7 +72,7 @@ enum RefreshCoordinator {
             let response: NotificationsResponse = try await api.fetch("/notifications?limit=100")
             guard !Task.isCancelled else { return false }
             let defaults = UserDefaults.standard
-            let key = "notification_cursor_" + api.serverURL
+            let key = api.useServer ? "notification_cursor_" + api.serverURL : "native.notificationCursor"
             let newest = response.notifications.map(\.id).max() ?? 0
             if defaults.object(forKey: key) == nil {
                 defaults.set(newest, forKey: key)
