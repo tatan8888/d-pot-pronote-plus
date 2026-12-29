@@ -9,6 +9,7 @@ if [ ! -f "$archive" ]; then
   exit 1
 fi
 
+pkg update -y
 pkg install -y python python-cryptography unzip
 mkdir -p "$target"
 if [ ! -f "$target/app/main.py" ]; then
