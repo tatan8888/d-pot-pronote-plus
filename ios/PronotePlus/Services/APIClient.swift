@@ -143,8 +143,9 @@ final class APIClient: ObservableObject {
         let payload: [String: Any] = ["qr_data": qrDict, "pin": pin]
         let body = try JSONSerialization.data(withJSONObject: payload)
         let req = try makeRequest(path: "/auth/qr", method: "POST", body: body)
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+        let (_, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200...299).contains(http.statusCode) else {
             if http.statusCode == 401 {
                 throw ConnectionError(message: "Clé API refusée. Vérifiez API_TOKEN dans Termux.")
             }
