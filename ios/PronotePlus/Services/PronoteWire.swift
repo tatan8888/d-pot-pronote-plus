@@ -179,7 +179,10 @@ final class PronoteWire {
         let order = WireCrypto.hex(try WireCrypto.aes(Data(String(number).utf8), key: key, iv: iv, encrypt: true))
         let url = root.appendingPathComponent("appelfonction").appendingPathComponent(a)
             .appendingPathComponent(h).appendingPathComponent(order)
-        let response = try await request(url, body: ["session": sessionNumber, "no": order, "id": name, "dataSec": encoded])
+        let responseData = try await request(url, body: ["session": sessionNumber, "no": order, "id": name, "dataSec": encoded])
+        guard let response = try JSONSerialization.jsonObject(with: responseData) as? [String: Any] else {
+            throw PronoteFailure("Réponse Pronote invalide.")
+        }
         number += 2
         if response["Erreur"] != nil { throw PronoteFailure("Pronote a refusé la requête. Reconnecte ton compte si nécessaire.") }
         if let nextIV { iv = nextIV }
