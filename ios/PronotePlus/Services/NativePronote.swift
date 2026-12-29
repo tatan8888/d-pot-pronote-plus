@@ -382,7 +382,56 @@ final class NativePronote {
         }
     }
 
-    private func syncAlerts(grades: [String: Any], lessons: [[String: Any]]) {
+    private func information(_ w: PronoteWire) async throws -> [String: Any] {
+        let result = try await w.post("PageActualites", tab: 8, data: [
+            "modesAffActus": ["_T": 26, "V": "[0..3]"]
+        ])
+        let items = list(result["listeModesAff"]).flatMap { list($0["listeActualites"]) }.map { item -> [String: Any] in
+            ["id": text(item["N"]), "title": text(item["L"]), "author": text(item["auteur"]),
+             "date": iso(date(text(item["dateCreation"]))),
+             "category": text(object(value(item["nature"]))["L"]), "read": item["lue"] as? Bool ?? false]
+        }
+        return ["items": items]
+    }
+
+    private func informationDetail(_ w: PronoteWire, path: String) async throws -> [String: Any] {
+        let id = URLComponents(string: "https://local" + path)?.queryItems?.first { $0.name == "id" }?.value ?? ""
+        guard !id.isEmpty else { throw PronoteFailure("Information introuvable.") }
+        let result = try await w.post("PageActualites", tab: 8, data: [
+            "actualite": ["N": id, "genrePublic": 4, "public": ["N": text(w.resource["N"]), "G": 4]],
+            "genreRequeteActualite": 1, "modeAffActu": 0
+        ])
+        let detail = object(value(result["detailsActualite"]))
+        return ["paragraphs": list(detail["listeQuestions"]).map {
+            text($0["texte"]).replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        }.filter { !$0.isEmpty }]
+    }
+
+    private func meals(_ w: PronoteWire) async throws -> [String: Any] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: .now)
+        let weekday = cal.component(.weekday, from: today)
+        let monday = cal.date(byAdding: .day, value: -((weekday + 5) % 7), to: today) ?? today
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "dd/MM/yyyy"
+        let result = try await w.post("PageMenus", tab: 10, data: [
+            "date": ["_T": 7, "V": f.string(from: monday) + " 0:0:0"]
+        ])
+        var meals: [[String: Any]] = []
+        for day in list(result["ListeJours"]) {
+            let dateString = iso(date(text(day["Date"])), dayOnly: true)
+            for meal in list(day["ListeRepas"]) {
+                let dishes = list(meal["ListePlats"]).flatMap { list($0["ListeAliments"]) }.map { text($0["L"]) }
+                meals.append(["id": dateString + ":" + text(meal["N"]), "date": dateString,
+                              "name": text(meal["L"]).isEmpty ? "Repas" : text(meal["L"]), "dishes": dishes])
+            }
+        }
+        return ["meals": meals]
+    }
+
+    private func syncAlerts(grades: [String: Any], lessons: [[String: Any]],
+                            homework: [[String: Any]]?, information: [[String: Any]]?) {
         let defaults = UserDefaults.standard
         var snapshot: [String: String] = [:]
         var descriptions: [String: (String, String, String)] = [:]
@@ -415,7 +464,23 @@ final class NativePronote {
             descriptions[id] = ("timetable", "Cours modifié · " + text(l["subject"]),
                                 text(l["cancelled"]) == "1" ? "Cours annulé" : text(l["room"]) + " · " + text(l["start"]))
         }
+        for h in homework ?? [] {
+            let id = "homework:" + stable([text(h["id"])])
+            snapshot[id] = text(h["description"]) + "|" + text(h["date"])
+            descriptions[id] = ("homework", "Travail à faire · " + text(h["subject"]), text(h["date"]))
+        }
+        for item in information ?? [] {
+            let id = "information:" + stable([text(item["id"])])
+            snapshot[id] = text(item["title"])
+            descriptions[id] = ("announcements", "Information · " + text(item["title"]), text(item["author"]))
+        }
         let old = defaults.dictionary(forKey: "native.snapshots") as? [String: String]
+        if let old {
+            for (id, value) in old where (homework == nil && id.hasPrefix("homework:")) ||
+                (information == nil && id.hasPrefix("information:")) {
+                snapshot[id] = value
+            }
+        }
         let previousHorizon = defaults.string(forKey: "native.horizon") ?? ""
         let previousLessons = defaults.dictionary(forKey: "native.lessonDetails") as? [String: [String: String]] ?? [:]
         var alerts = defaults.array(forKey: "native.alerts") as? [[String: Any]] ?? []
@@ -423,7 +488,8 @@ final class NativePronote {
         if let old {
             for (id, value) in snapshot.sorted(by: { $0.key < $1.key }) {
                 let newLesson = lessonDetails[id].map { ($0["start"] ?? "") < previousHorizon } ?? false
-                let changed = old[id].map { $0 != value } ?? (id.hasPrefix("grade:") || newLesson)
+                let changed = old[id].map { $0 != value } ??
+                    (id.hasPrefix("grade:") || id.hasPrefix("homework:") || id.hasPrefix("information:") || newLesson)
                 guard changed, let detail = descriptions[id] else { continue }
                 sequence += 1
                 alerts.insert(["id": sequence, "category": detail.0, "title": detail.1, "body": detail.2,
@@ -483,6 +549,9 @@ final class NativePronote {
                 result = ["homework": try await homework(w)]
             case "/report": result = try await report(w, path: path)
             case "/carnet": result = try await carnet(w, path: path)
+            case "/information": result = try await information(w)
+            case "/information/detail": result = try await informationDetail(w, path: path)
+            case "/meals": result = try await meals(w)
             case "/dashboard":
                 let g = try await grades(w)
                 let periods = list(g["periods"])
@@ -500,7 +569,9 @@ final class NativePronote {
                     SharedSchedule.save(schedule)
                     await ScheduleLiveController.shared.update(schedule)
                 }
-                syncAlerts(grades: g, lessons: l)
+                let h = try? await homework(w)
+                let info = try? await information(w)
+                syncAlerts(grades: g, lessons: l, homework: h, information: info.flatMap { list($0["items"]) })
                 let prefs = UserDefaults.standard.dictionary(forKey: "native.preferences") as? [String: Bool] ?? [:]
                 let alerts = (UserDefaults.standard.array(forKey: "native.alerts") as? [[String: Any]] ?? [])
                     .filter { prefs[text($0["category"])] ?? true }

@@ -118,7 +118,7 @@ struct ContentView: View {
         .onChange(of: api.cacheIdentifier) { _, id in restore(id) }
         .onAppear { restore(api.cacheIdentifier) }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { library.refreshCompletion() }
+            if phase == .active { library.reloadFromDisk() }
         }
         .task(id: loadKey) { await load() }
     }
@@ -290,7 +290,11 @@ struct ContentView: View {
             } else { empty("Carnet en cours de chargement.") }
         case .messages:
             Button("Ouvrir la messagerie ENT") { ent = .messages }.buttonStyle(.borderedProminent)
-        case .information, .appointments, .agenda, .canteen:
+        case .information:
+            ClassicInformationView()
+        case .canteen:
+            ClassicMealsView()
+        case .appointments, .agenda:
             empty("Aucune donnée disponible pour cette rubrique avec la connexion actuelle.")
         case .account:
             VStack(alignment: .leading, spacing: 12) {
@@ -370,8 +374,10 @@ struct ContentView: View {
                     for (day, rows) in Dictionary(grouping: schedule.lessons, by: { String($0.start.prefix(10)) }) {
                         snapshot.schedules[day] = rows
                     }
-                    SharedSchedule.save(schedule.lessons)
-                    await live.update(schedule.lessons)
+                    if Calendar.current.isDateInToday(homeDay) {
+                        SharedSchedule.save(schedule.lessons)
+                        await live.update(schedule.lessons)
+                    }
                 }
                 if let homework: HomeworkResponse = try? await api.fetch("/homework"), !Task.isCancelled {
                     library.mergePronote(homework.homework)

@@ -93,6 +93,13 @@ final class HomeworkLibrary: ObservableObject {
         }
         if changed { persist() }
     }
+    func reloadFromDisk() {
+        if let data = try? Data(contentsOf: file),
+           let saved = try? JSONDecoder().decode([LocalHomework].self, from: data) {
+            items = saved
+        }
+        refreshCompletion()
+    }
     func remove(_ id: String) {
         guard items.contains(where: { $0.id == id && $0.source == "ENT" }) else { return }
         items.removeAll { $0.id == id }

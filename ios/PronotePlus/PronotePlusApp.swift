@@ -20,7 +20,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             Task { @MainActor in
                 RefreshCoordinator.schedule()
                 let work = Task { @MainActor in
-                    await RefreshCoordinator.check()
+                    let success = await RefreshCoordinator.check()
+                    await RefreshCoordinator.refreshHomework()
+                    return success
                 }
                 refresh.expirationHandler = { work.cancel() }
                 let success = await work.value
@@ -61,6 +63,14 @@ enum RefreshCoordinator {
         let request = BGAppRefreshTaskRequest(identifier: taskIdentifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
         try? BGTaskScheduler.shared.submit(request)
+    }
+
+    static func refreshHomework() async {
+        let api = APIClient.shared
+        guard api.hasAccount, !Task.isCancelled,
+              let response: HomeworkResponse = try? await api.fetch("/homework"),
+              !Task.isCancelled else { return }
+        HomeworkLibrary().mergePronote(response.homework)
     }
 
     @discardableResult
@@ -118,7 +128,8 @@ struct PronotePlusApp: App {
                     guard scenePhase == .active else { return }
                     while !Task.isCancelled {
                         await RefreshCoordinator.check()
-                        try? await Task.sleep(nanoseconds: 90_000_000_000)
+                        await RefreshCoordinator.refreshHomework()
+                        try? await Task.sleep(nanoseconds: 300_000_000_000)
                     }
                 }
         }

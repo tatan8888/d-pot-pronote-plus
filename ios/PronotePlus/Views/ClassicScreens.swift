@@ -6,6 +6,10 @@ enum ClassicDates {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.isLenient = false
+        if text.count >= 19 {
+            formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+            if let date = formatter.date(from: String(text.prefix(19))) { return date }
+        }
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter.date(from: String(text.prefix(10)))
     }

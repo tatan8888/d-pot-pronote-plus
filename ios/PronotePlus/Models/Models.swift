@@ -139,6 +139,34 @@ struct SchoolCarnet: Codable {
     let events: [SchoolEvent]
 }
 
+struct SchoolInformation: Codable, Identifiable {
+    let id: String
+    let title: String
+    let author: String
+    let date: String
+    let category: String
+    let read: Bool
+}
+
+struct SchoolInformationList: Codable {
+    let items: [SchoolInformation]
+}
+
+struct SchoolInformationDetail: Codable {
+    let paragraphs: [String]
+}
+
+struct SchoolMeal: Codable, Identifiable {
+    let id: String
+    let date: String
+    let name: String
+    let dishes: [String]
+}
+
+struct SchoolMeals: Codable {
+    let meals: [SchoolMeal]
+}
+
 struct SchoolEvent: Codable, Identifiable {
     let id: String
     let kind: String
