@@ -6,3 +6,8 @@ data/
 *.db
 *.log
 .DS_Store
+.venv/
+.pytest_cache/
+*.ipa
+*.xcarchive/
+*.xcodeproj/

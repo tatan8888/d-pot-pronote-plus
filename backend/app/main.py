@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import secrets
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -30,7 +31,7 @@ from .pronote_service import (
 
 def verify_token(authorization: str = Header(default="")) -> None:
     expected = f"Bearer {settings.api_token}"
-    if authorization != expected:
+    if not secrets.compare_digest(authorization, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing API token",
@@ -39,6 +40,8 @@ def verify_token(authorization: str = Header(default="")) -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    if len(settings.api_token) < 24 or settings.api_token == "change-me-to-a-long-random-secret":
+        raise RuntimeError("Définissez un API_TOKEN aléatoire d’au moins 24 caractères dans .env.")
     init_db()
     task = asyncio.create_task(poller_loop())
     try:

@@ -1,26 +1,84 @@
 import SwiftUI
+import BackgroundTasks
 import UserNotifications
 
-class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, _ in
-            if granted {
-                DispatchQueue.main.async {
-                    application.registerForRemoteNotifications()
+        let identifier = RefreshCoordinator.taskIdentifier
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+            guard let refresh = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            Task { @MainActor in
+                RefreshCoordinator.schedule()
+                let work = Task { @MainActor in
+                    await RefreshCoordinator.check()
                 }
+                refresh.expirationHandler = { work.cancel() }
+                let success = await work.value
+                refresh.setTaskCompleted(success: success && !work.isCancelled)
             }
         }
         return true
     }
 
-    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        let token = deviceToken.map { String(format: "%02.2hhx", $0) }.joined()
-        Task { @MainActor in
-            await APIClient.shared.registerDeviceToken(token)
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+}
+
+@MainActor
+enum RefreshCoordinator {
+    static var taskIdentifier: String {
+        (Bundle.main.bundleIdentifier ?? "com.pronoteplus.app") + ".refresh"
+    }
+
+    static func schedule() {
+        let request = BGAppRefreshTaskRequest(identifier: taskIdentifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    @discardableResult
+    static func check() async -> Bool {
+        let api = APIClient.shared
+        guard !api.apiToken.isEmpty else { return false }
+        do {
+            let response: NotificationsResponse = try await api.fetch("/notifications?limit=100")
+            guard !Task.isCancelled else { return false }
+            let defaults = UserDefaults.standard
+            let key = "notification_cursor_" + api.serverURL
+            let newest = response.notifications.map(\.id).max() ?? 0
+            if defaults.object(forKey: key) == nil {
+                defaults.set(newest, forKey: key)
+                return true
+            }
+            let last = defaults.integer(forKey: key)
+            for item in response.notifications.filter({ $0.id > last }).sorted(by: { $0.id < $1.id }) {
+                let content = UNMutableNotificationContent()
+                content.title = item.title
+                content.body = item.body
+                content.sound = .default
+                let request = UNNotificationRequest(
+                    identifier: "pronote-\(item.id)",
+                    content: content,
+                    trigger: nil
+                )
+                try await UNUserNotificationCenter.current().add(request)
+                defaults.set(item.id, forKey: key)
+            }
+            return true
+        } catch {
+            return false
         }
     }
 }
@@ -29,12 +87,22 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 struct PronotePlusApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var api = APIClient.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(api)
-                .preferredColorScheme(.dark)
+                .task(id: scenePhase) {
+                    if scenePhase == .background {
+                        RefreshCoordinator.schedule()
+                    }
+                    guard scenePhase == .active else { return }
+                    while !Task.isCancelled {
+                        await RefreshCoordinator.check()
+                        try? await Task.sleep(nanoseconds: 90_000_000_000)
+                    }
+                }
         }
     }
 }

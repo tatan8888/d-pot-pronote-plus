@@ -11,9 +11,9 @@ targets:
       - path: PronotePlus
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.spring730.garlic3519
+        PRODUCT_BUNDLE_IDENTIFIER: com.pronoteplus.app
         INFOPLIST_FILE: PronotePlus/Info.plist
         CODE_SIGN_ENTITLEMENTS: PronotePlus/PronotePlus.entitlements
-        SWIFT_VERSION: "5.9"
+        SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

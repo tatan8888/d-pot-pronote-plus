@@ -1,12 +1,63 @@
 import Foundation
+import Security
 import SwiftUI
+
+private enum TokenStore {
+    static let service = "PronotePlus.API"
+    static let account = "server-token"
+
+    static func read() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func save(_ token: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let attributes: [String: Any] = [kSecValueData as String: Data(token.utf8)]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var item = query
+            item.merge(attributes) { _, new in new }
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            _ = SecItemAdd(item as CFDictionary, nil)
+        }
+    }
+}
 
 @MainActor
 final class APIClient: ObservableObject {
     static let shared = APIClient()
 
-    @AppStorage("server_url") var serverURL: String = "http://100.64.0.1:8000"
-    @AppStorage("api_token") var apiToken: String = ""
+    @Published var serverURL: String {
+        didSet { UserDefaults.standard.set(serverURL, forKey: "server_url") }
+    }
+    @Published var apiToken: String {
+        didSet { TokenStore.save(apiToken) }
+    }
+
+    private init() {
+        let defaults = UserDefaults.standard
+        serverURL = defaults.string(forKey: "server_url") ?? ""
+        let oldToken = defaults.string(forKey: "api_token") ?? ""
+        apiToken = TokenStore.read() ?? oldToken
+        if !oldToken.isEmpty {
+            TokenStore.save(apiToken)
+            if TokenStore.read() != nil { defaults.removeObject(forKey: "api_token") }
+        }
+    }
 
     @Published var isConnected: Bool = false
     @Published var studentName: String = ""
@@ -14,10 +65,18 @@ final class APIClient: ObservableObject {
 
     private func makeRequest(path: String, method: String = "GET", body: Data? = nil) throws -> URLRequest {
         let base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(base)\(path)") else {
+        guard let origin = URL(string: base), let host = origin.host,
+              origin.user == nil, origin.password == nil, origin.query == nil,
+              origin.fragment == nil else { throw URLError(.badURL) }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        let tailnet = parts.count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
+        guard origin.scheme?.lowercased() == "https" ||
+                (origin.scheme?.lowercased() == "http" && (tailnet || host == "localhost" || host == "127.0.0.1")),
+              let url = URL(string: "\(base)\(path)") else {
             throw URLError(.badURL)
         }
         var req = URLRequest(url: url)
+        req.timeoutInterval = 25
         req.httpMethod = method
         req.setValue("Bearer \(apiToken)", forHTTPHeaderField: "Authorization")
         if let body {

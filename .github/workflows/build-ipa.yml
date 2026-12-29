@@ -1,111 +1,65 @@
-name: Build Signed iOS IPA
+name: Build iOS IPA for Ksign
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [main]
     paths:
       - 'ios/**'
+      - 'backend/**'
       - '.github/workflows/build-ipa.yml'
 
+permissions:
+  contents: read
+
 jobs:
-  build-ipa:
+  build:
     runs-on: macos-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Install XcodeGen
         run: brew install xcodegen
-
-      - name: Generate AppIcon PNG
-        run: |
-          python3 -c '
-          import struct, zlib
-          w, h = 1024, 1024
-          raw = b"".join(b"\x00" + b"\x4f\x46\xe5" * w for _ in range(h))
-          def chunk(t, d):
-              return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
-          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
-          open("ios/PronotePlus/Assets.xcassets/AppIcon.appiconset/AppIcon.png", "wb").write(png)
-          '
-
-      - name: Generate Xcode project
+      - name: Generate project
         working-directory: ios
         run: xcodegen generate
-
-      - name: Install Apple Certificate and Provisioning Profile
-        env:
-          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
-          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
-        run: |
-          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
-          security create-keychain -p "temp_password" $KEYCHAIN_PATH
-          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
-          security unlock-keychain -p "temp_password" $KEYCHAIN_PATH
-
-          echo -n "$IOS_CERTIFICATE_BASE64" | base64 --decode -o $RUNNER_TEMP/cert.p12
-          security import $RUNNER_TEMP/cert.p12 -P "$IOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
-          security list-keychain -d user -s $KEYCHAIN_PATH
-          security set-key-partition-list -S apple-tool:,apple: -s -k "temp_password" $KEYCHAIN_PATH
-
-          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          echo -n "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode -o ~/Library/MobileDevice/Provisioning\ Profiles/1c32f414-e1f0-4309-9226-ed76f6b6398a.mobileprovision
-
-      - name: Archive & Export IPA
+      - name: Build unsigned application
         working-directory: ios
-        env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          xcodebuild archive \
-            -project PronotePlus.xcodeproj \
-            -scheme PronotePlus \
-            -sdk iphoneos \
-            -configuration Release \
-            -archivePath $RUNNER_TEMP/PronotePlus.xcarchive \
-            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="Apple Distribution" \
-            PROVISIONING_PROFILE_SPECIFIER="1c32f414-e1f0-4309-9226-ed76f6b6398a"
-
-          cat <<EOF > $RUNNER_TEMP/ExportOptions.plist
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>method</key>
-              <string>release-testing</string>
-              <key>teamID</key>
-              <string>$APPLE_TEAM_ID</string>
-              <key>signingStyle</key>
-              <string>manual</string>
-              <key>provisioningProfiles</key>
-              <dict>
-                  <key>app.spring730.garlic3519</key>
-                  <string>1c32f414-e1f0-4309-9226-ed76f6b6398a</string>
-              </dict>
-          </dict>
-          </plist>
-          EOF
-
-          xcodebuild -exportArchive \
-            -archivePath $RUNNER_TEMP/PronotePlus.xcarchive \
-            -exportPath $RUNNER_TEMP/ipa \
-            -exportOptionsPlist $RUNNER_TEMP/ExportOptions.plist
-
-      - name: Verify IPA Signature & Structure
+          set -o pipefail
+          xcodebuild -project PronotePlus.xcodeproj -scheme PronotePlus \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package IPA
         run: |
-          unzip -q "$RUNNER_TEMP/ipa/PronotePlus.ipa" -d "$RUNNER_TEMP/ipa_verify"
-          APP_PATH="$RUNNER_TEMP/ipa_verify/Payload/PronotePlus.app"
-          plutil -lint "$APP_PATH/Info.plist"
-          lipo -info "$APP_PATH/PronotePlus"
-          codesign -v --verbose=4 "$APP_PATH"
-          codesign -d --entitlements :- "$APP_PATH"
-          test -f "$APP_PATH/embedded.mobileprovision"
-
-      - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+          set -eu
+          mkdir -p "$RUNNER_TEMP/package/Payload"
+          cp -R "$RUNNER_TEMP/derived/Build/Products/Release-iphoneos/PronotePlus.app" "$RUNNER_TEMP/package/Payload/"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$RUNNER_TEMP/package/Payload/PronotePlus.app/Info.plist"
+          cd "$RUNNER_TEMP/package"
+          /usr/bin/zip -qr PronotePlus-unsigned.ipa Payload
+          unzip -tq PronotePlus-unsigned.ipa
+      - uses: actions/upload-artifact@v4
         with:
-          name: PronotePlus-IPA
-          path: ${{ runner.temp }}/ipa/*.ipa
+          name: PronotePlus-Ksign
+          path: ${{ runner.temp }}/package/PronotePlus-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+      - name: Package Android server
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_DEFLATED
+          root = Path("backend")
+          files = list((root / "app").glob("*.py"))
+          files += [root / name for name in ("requirements.txt", ".env.example", "start_termux.sh")]
+          with ZipFile("PronotePlus-backend.zip", "w", ZIP_DEFLATED) as archive:
+              for file in files:
+                  archive.write(file, file.relative_to(root))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PronotePlus-Android
+          path: PronotePlus-backend.zip
+          if-no-files-found: error
+          retention-days: 30

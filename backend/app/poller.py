@@ -36,13 +36,17 @@ async def poll_once() -> None:
 
     # 1. Grades
     grades_data = fetch_grades_data(client)
-    seen_grades: set[str] = set(get_snapshot("grades") or [])
+    grade_snapshot = get_snapshot("grades")
+    seen_grades: set[str] = set(grade_snapshot or [])
+    previous_values = get_snapshot("grade_values")
+    grade_values = {}
     current_grade_ids: list[str] = []
     for period in grades_data["periods"]:
         for g in period["grades"]:
             gid = g["id"]
             current_grade_ids.append(gid)
-            if seen_grades and gid not in seen_grades:
+            grade_values[gid] = [g["grade"], g["out_of"], g["coefficient"]]
+            if grade_snapshot is not None and gid not in seen_grades:
                 await _notify(
                     category="grades",
                     dedup_key=f"grade:{gid}",
@@ -50,7 +54,33 @@ async def poll_once() -> None:
                     body=f"{g['grade']}/{g['out_of']} (coeff. {g['coefficient']})",
                     payload=g,
                 )
+            elif previous_values is not None and gid in previous_values and previous_values[gid] != grade_values[gid]:
+                await _notify(
+                    category="grades",
+                    dedup_key=f"grade-edit:{gid}:{grade_values[gid]}",
+                    title=f"Note modifiée en {g['subject']}",
+                    body=f"{g['grade']}/{g['out_of']}",
+                    payload=g,
+                )
     save_snapshot("grades", current_grade_ids)
+    save_snapshot("grade_values", grade_values)
+
+    averages = {
+        f"{period['name']}:{avg['subject']}": avg["student"]
+        for period in grades_data["periods"]
+        for avg in period.get("averages", [])
+    }
+    previous_averages = get_snapshot("averages")
+    if previous_averages is not None:
+        for key, value in averages.items():
+            if key in previous_averages and previous_averages[key] != value:
+                await _notify(
+                    category="averages",
+                    dedup_key=f"average:{key}:{value}",
+                    title=f"Moyenne modifiée · {key.split(':', 1)[-1]}",
+                    body=f"Nouvelle moyenne : {value}",
+                )
+    save_snapshot("averages", averages)
 
     # 2. Timetable (cancellations / modifications)
     lessons = fetch_timetable_data(client)
@@ -58,7 +88,7 @@ async def poll_once() -> None:
     next_lessons: dict[str, dict[str, Any]] = {}
     for lesson in lessons:
         lid = lesson["id"]
-        next_lessons[lid] = {"cancelled": lesson["cancelled"], "room": lesson["room"], "status": lesson["status"]}
+        next_lessons[lid] = {key: lesson.get(key, "") for key in ("cancelled", "room", "status", "start", "end", "subject", "teacher")}
         if prev_lessons and lid in prev_lessons:
             old = prev_lessons[lid]
             if not old.get("cancelled") and lesson["cancelled"]:
@@ -77,16 +107,25 @@ async def poll_once() -> None:
                     body=f"Nouvelle salle : {lesson['room']}",
                     payload=lesson,
                 )
+            elif old.get("start") and any(old.get(key, "") != lesson.get(key, "") for key in ("start", "end", "subject", "teacher")):
+                await _notify(
+                    category="timetable",
+                    dedup_key=f"lesson-edit:{lid}:{lesson.get('start')}:{lesson.get('end')}:{lesson.get('subject')}:{lesson.get('teacher')}",
+                    title=f"Cours modifié : {lesson['subject']}",
+                    body=f"Horaire : {lesson['start'][:16].replace('T', ' ')}",
+                    payload=lesson,
+                )
     save_snapshot("timetable", next_lessons)
 
     # 3. Homework
     homeworks = fetch_homework_data(client)
-    seen_hw: set[str] = set(get_snapshot("homework") or [])
+    homework_snapshot = get_snapshot("homework")
+    seen_hw: set[str] = set(homework_snapshot or [])
     current_hw_ids: list[str] = []
     for hw in homeworks:
         hid = hw["id"]
         current_hw_ids.append(hid)
-        if seen_hw and hid not in seen_hw:
+        if homework_snapshot is not None and hid not in seen_hw:
             await _notify(
                 category="homework",
                 dedup_key=f"hw:{hid}",
@@ -98,12 +137,13 @@ async def poll_once() -> None:
 
     # 4. Announcements
     infos = fetch_announcements_data(client)
-    seen_infos: set[str] = set(get_snapshot("announcements") or [])
+    info_snapshot = get_snapshot("announcements")
+    seen_infos: set[str] = set(info_snapshot or [])
     current_info_ids: list[str] = []
     for info in infos:
         iid = info["id"]
         current_info_ids.append(iid)
-        if seen_infos and iid not in seen_infos:
+        if info_snapshot is not None and iid not in seen_infos:
             await _notify(
                 category="announcements",
                 dedup_key=f"info:{iid}",
@@ -115,12 +155,13 @@ async def poll_once() -> None:
 
     # 5. School life (absences / delays)
     events = fetch_school_life_data(client)
-    seen_events: set[str] = set(get_snapshot("school_life") or [])
+    event_snapshot = get_snapshot("school_life")
+    seen_events: set[str] = set(event_snapshot or [])
     current_event_ids: list[str] = []
     for ev in events:
         eid = ev["id"]
         current_event_ids.append(eid)
-        if seen_events and eid not in seen_events:
+        if event_snapshot is not None and eid not in seen_events:
             label = "Absence" if ev["type"] == "absence" else "Retard"
             await _notify(
                 category="school_life",

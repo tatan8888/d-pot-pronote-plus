@@ -66,3 +66,26 @@ def test_device_token_removal(tmp_path: Path) -> None:
     assert get_device_tokens(db_path=db) == ["tok-1"]
     remove_device_token("tok-1", db_path=db)
     assert get_device_tokens(db_path=db) == []
+
+
+def test_first_grade_after_empty_baseline(tmp_path: Path, monkeypatch) -> None:
+    db = tmp_path / "pronote_plus.db"
+    init_db(db)
+    monkeypatch.setattr("app.database.settings.data_dir", tmp_path)
+    save_snapshot("grades", [], db_path=db)
+    grades = {
+        "periods": [{"name": "Période", "grades": [
+            {"id": "g1", "subject": "Maths", "grade": "14", "out_of": "20", "coefficient": 1.0}
+        ]}]
+    }
+    with (
+        patch("app.poller.get_client", return_value=object()),
+        patch("app.poller.fetch_grades_data", return_value=grades),
+        patch("app.poller.fetch_timetable_data", return_value=[]),
+        patch("app.poller.fetch_homework_data", return_value=[]),
+        patch("app.poller.fetch_announcements_data", return_value=[]),
+        patch("app.poller.fetch_school_life_data", return_value=[]),
+        patch("app.poller.send_push_notification", new_callable=AsyncMock),
+    ):
+        asyncio.run(poll_once())
+    assert [item["category"] for item in list_notifications(db_path=db)] == ["grades"]

@@ -123,7 +123,7 @@ struct HomeView: View {
             .refreshable {
                 await load()
             }
-            .task {
+            .task(id: api.isConnected) {
                 await load()
             }
         }

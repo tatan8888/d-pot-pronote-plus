@@ -80,7 +80,7 @@ struct NotificationsView: View {
                 }
             }
             .refreshable { await load() }
-            .task { await load() }
+            .task(id: api.isConnected) { await load() }
         }
     }
 

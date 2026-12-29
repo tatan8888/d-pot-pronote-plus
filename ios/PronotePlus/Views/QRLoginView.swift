@@ -1,5 +1,7 @@
 import AVFoundation
+import PhotosUI
 import SwiftUI
+import Vision
 
 struct QRLoginView: View {
     @EnvironmentObject var api: APIClient
@@ -10,6 +12,7 @@ struct QRLoginView: View {
     @State private var showScanner = false
     @State private var statusMessage: String?
     @State private var isSubmitting = false
+    @State private var selectedPhoto: PhotosPickerItem?
 
     var body: some View {
         NavigationStack {
@@ -22,6 +25,14 @@ struct QRLoginView: View {
                     SecureField("Clé API (API_TOKEN)", text: $api.apiToken)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    Button("Tester la connexion au serveur") {
+                        Task {
+                            await api.checkStatus()
+                            statusMessage = api.isConnected
+                                ? "Compte Pronote connecté."
+                                : (api.lastError ?? "Serveur accessible. Connectez votre compte Pronote.")
+                        }
+                    }
                 }
 
                 Section("Connexion Pronote par QR Code") {
@@ -29,6 +40,12 @@ struct QRLoginView: View {
                         showScanner = true
                     } label: {
                         Label("Scanner le QR code Pronote", systemImage: "qrcode.viewfinder")
+                    }
+                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                        Label("Lire un QR depuis une image", systemImage: "photo")
+                    }
+                    .onChange(of: selectedPhoto) { photo in
+                        Task { await readPhoto(photo) }
                     }
 
                     TextField("Ou coller le JSON du QR code", text: $qrJSON, axis: .vertical)
@@ -82,6 +99,23 @@ struct QRLoginView: View {
             dismiss()
         } catch {
             statusMessage = "Erreur : \(error.localizedDescription)"
+        }
+    }
+
+    private func readPhoto(_ photo: PhotosPickerItem?) async {
+        do {
+            guard let data = try await photo?.loadTransferable(type: Data.self) else { return }
+            let request = VNDetectBarcodesRequest()
+            request.symbologies = [.qr]
+            try VNImageRequestHandler(data: data).perform([request])
+            guard let code = request.results?.compactMap(\.payloadStringValue).first else {
+                statusMessage = "Aucun QR code détecté dans cette image."
+                return
+            }
+            qrJSON = code
+            statusMessage = "QR code lu. Saisissez le code PIN Pronote."
+        } catch {
+            statusMessage = "Impossible de lire cette image."
         }
     }
 }
