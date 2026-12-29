@@ -43,7 +43,6 @@ final class ENTHomeworkSync: NSObject, ObservableObject, WKNavigationDelegate {
 
     private static func safePage(_ url: URL) -> Bool {
         guard allowed(url), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              (parts.path != "/" || !(parts.fragment ?? "").isEmpty),
               !parts.path.lowercased().contains("login") else { return false }
         let sensitive = ["ticket", "code", "token", "session", "auth", "password", "saml", "assertion"]
         let parametersSafe = !(parts.queryItems ?? []).contains { item in

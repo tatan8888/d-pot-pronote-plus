@@ -18,7 +18,11 @@ enum ENTHomeworkReader {
     const headings = roots.flatMap(r => Array.from(r.querySelectorAll('h1,h2,[role="heading"]')).slice(0, 80))
       .map(e => normalize(e.textContent));
     const locationText = normalize(location.pathname + ' ' + document.title);
-    const homeworkPage = /travail.?a.?faire|devoirs.?a.?faire|homework|assignments/.test(locationText) ||
+    const entUpcoming = roots.some(r => {
+      const body = normalize(r.body?.innerText || r.body?.textContent);
+      return body.includes('travail a faire') && body.includes('travaux a venir');
+    });
+    const homeworkPage = entUpcoming || /travail.?a.?faire|devoirs.?a.?faire|homework|assignments/.test(locationText) ||
       headings.some(h => /^(travail a faire|mes devoirs|devoirs a faire|devoirs a rendre)$/.test(h));
     const months = {janvier:1,fevrier:2,mars:3,avril:4,mai:5,juin:6,juillet:7,aout:8,
       septembre:9,octobre:10,novembre:11,decembre:12};
@@ -43,7 +47,35 @@ enum ENTHomeworkReader {
       return String(y) + '-' + String(m).padStart(2,'0') + '-' + String(d).padStart(2,'0');
     }
     const items = [];
-    if (homeworkPage) {
+    // Mon ENT Occitanie displays each assignment as "Pour lundi 4 janvier 2027
+    // (donné le ...) —", followed by the subject and the assignment link.
+    if (entUpcoming) {
+      for (const root of roots) {
+        const lines = String(root.body?.innerText || root.body?.textContent || '')
+          .split(/\n+/).map(clean).filter(Boolean);
+        for (let i = 0; i < lines.length; i++) {
+          const match = lines[i].match(/^Pour\s+((?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+\d{1,2}\s+\p{L}+\s+20\d{2})/iu);
+          if (!match) continue;
+          const date = parseDate(match[1], false);
+          if (!date) continue;
+          const content = [];
+          for (let j = i + 1; j < lines.length && j <= i + 12; j++) {
+            if (/^Pour\s+(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b/i.test(lines[j]) ||
+                /^(travaux a venir|seances du jour|plus de details|travail a faire)$/i.test(normalize(lines[j])) &&
+                normalize(lines[j]) !== 'travail a faire') break;
+            if (/^[—–-]$/.test(lines[j]) || /^(travail a faire|fait|a faire)$/.test(normalize(lines[j]))) continue;
+            content.push(lines[j]);
+            if (content.length >= 2) break;
+          }
+          if (content.length < 2) continue;
+          const [subject, instructions] = content;
+          if (!items.some(item => item.date === date && item.subject === subject && item.instructions === instructions)) {
+            items.push({subject, instructions, date});
+          }
+        }
+      }
+    }
+    if (homeworkPage && !items.length) {
       const candidates = roots.flatMap(r => Array.from(r.querySelectorAll(
         '[data-due-date],[data-deadline],tr,li,article,[class*="homework"],[class*="devoir"],[class*="travail-a-faire"]'
       )).slice(0, 1500));
