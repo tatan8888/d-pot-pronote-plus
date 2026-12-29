@@ -8,6 +8,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        if APIClient.shared.pushEnabled && APIClient.shared.useServer {
+            application.registerForRemoteNotifications()
+        }
         let identifier = RefreshCoordinator.taskIdentifier
         BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
             guard let refresh = task as? BGAppRefreshTask else {
@@ -25,6 +28,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }
         }
         return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        let token = deviceToken.map { String(format: "%02.2hhx", $0) }.joined()
+        Task { @MainActor in await APIClient.shared.registerDeviceToken(token) }
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        Task { @MainActor in
+            APIClient.shared.pushEnabled = false
+            APIClient.shared.pushStatus = "APNs indisponible avec cette signature."
+        }
     }
 
     func userNotificationCenter(
@@ -51,7 +66,8 @@ enum RefreshCoordinator {
     @discardableResult
     static func check() async -> Bool {
         let api = APIClient.shared
-        guard !api.apiToken.isEmpty else { return false }
+        guard api.hasAccount else { return false }
+        if api.pushEnabled && api.useServer { return true }
         do {
             let response: NotificationsResponse = try await api.fetch("/notifications?limit=100")
             guard !Task.isCancelled else { return false }
@@ -87,12 +103,14 @@ enum RefreshCoordinator {
 struct PronotePlusApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var api = APIClient.shared
+    @StateObject private var appearance = AppearanceStore()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(api)
+                .environmentObject(appearance)
                 .task(id: scenePhase) {
                     if scenePhase == .background {
                         RefreshCoordinator.schedule()

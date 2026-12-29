@@ -2,6 +2,11 @@ name: Build iOS IPA for Ksign
 
 on:
   workflow_dispatch:
+    inputs:
+      enable_push:
+        description: Include production APNs entitlement for an authorized signing profile
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -31,18 +36,29 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/derived" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
       - name: Package IPA
+        env:
+          ENABLE_PUSH: ${{ inputs.enable_push || false }}
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/package/Payload"
           cp -R "$RUNNER_TEMP/derived/Build/Products/Release-iphoneos/PronotePlus.app" "$RUNNER_TEMP/package/Payload/"
-          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$RUNNER_TEMP/package/Payload/PronotePlus.app/Info.plist"
+          APP="$RUNNER_TEMP/package/Payload/PronotePlus.app"
+          test -d "$APP/PlugIns/ScheduleWidget.appex"
+          cp ios/PronotePlus/PronotePlus.entitlements "$RUNNER_TEMP/app.entitlements"
+          if [ "$ENABLE_PUSH" = "true" ]; then
+            /usr/libexec/PlistBuddy -c 'Add :aps-environment string production' "$RUNNER_TEMP/app.entitlements"
+          fi
+          codesign --force --sign - --entitlements ios/Widget/Widget.entitlements "$APP/PlugIns/ScheduleWidget.appex"
+          codesign --force --sign - --entitlements "$RUNNER_TEMP/app.entitlements" "$APP"
+          codesign --verify --deep "$APP"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist"
           cd "$RUNNER_TEMP/package"
-          /usr/bin/zip -qr PronotePlus-unsigned.ipa Payload
-          unzip -tq PronotePlus-unsigned.ipa
+          /usr/bin/zip -qr PronotePlus-Ksign.ipa Payload
+          unzip -tq PronotePlus-Ksign.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: PronotePlus-Ksign
-          path: ${{ runner.temp }}/package/PronotePlus-unsigned.ipa
+          path: ${{ runner.temp }}/package/PronotePlus-Ksign.ipa
           if-no-files-found: error
           retention-days: 30
       - name: Package Android server

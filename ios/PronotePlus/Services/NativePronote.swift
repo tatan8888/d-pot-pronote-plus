@@ -1,0 +1,402 @@
+import Foundation
+import Security
+import CryptoKit
+import WebKit
+
+private struct LocalCredential: Codable {
+    var url: String
+    var username: String
+    var password: String
+    var uuid: String
+    var identifier: String?
+    var mobile: Bool
+    var ent: Bool = false
+}
+
+private enum CredentialVault {
+    static let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "PronotePlus.Native",
+        kSecAttrAccount as String: "account"
+    ]
+    static func read() -> LocalCredential? {
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var value: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &value) == errSecSuccess, let data = value as? Data else { return nil }
+        return try? JSONDecoder().decode(LocalCredential.self, from: data)
+    }
+    static func save(_ credential: LocalCredential) throws {
+        let data = try JSONEncoder().encode(credential)
+        let update = [kSecValueData as String: data]
+        var status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if status == errSecItemNotFound {
+            var item = query
+            item.merge(update) { _, b in b }
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(item as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw PronoteFailure("Impossible d’enregistrer la session dans le trousseau.") }
+    }
+    static func delete() { SecItemDelete(query as CFDictionary) }
+}
+
+@MainActor
+final class NativePronote {
+    static let shared = NativePronote()
+    private var wire: PronoteWire?
+    private var locked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var gradeCache: [String: Any]?
+    private var lessonCache: [[String: Any]]?
+    private var cacheDate = Date.distantPast
+    var hasAccount: Bool { CredentialVault.read() != nil }
+
+    private func acquire() async {
+        if !locked { locked = true; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    private func release() {
+        if waiters.isEmpty { locked = false } else { waiters.removeFirst().resume() }
+    }
+
+    private func validatedURL(_ text: String, mobile: Bool) throws -> URL {
+        guard var c = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              c.scheme?.lowercased() == "https", c.host != nil, c.user == nil, c.password == nil else {
+            throw PronoteFailure("Saisis une adresse Pronote HTTPS valide.")
+        }
+        var path = c.path
+        if path.isEmpty || path.hasSuffix("/") { path += "eleve.html" }
+        var parts = path.split(separator: "/").map(String.init)
+        guard let last = parts.last, last.lowercased().hasSuffix(".html") else {
+            throw PronoteFailure("Utilise le lien direct de l’espace élève Pronote.")
+        }
+        if mobile && !last.hasPrefix("mobile.") { parts[parts.count - 1] = "mobile." + last }
+        if !mobile && last.hasPrefix("mobile.") { parts[parts.count - 1] = String(last.dropFirst(7)) }
+        c.path = "/" + parts.joined(separator: "/")
+        c.fragment = nil
+        c.queryItems = mobile ? [
+            URLQueryItem(name: "fd", value: "1"),
+            URLQueryItem(name: "bydlg", value: "A6ABB224-12DD-4E31-AD3E-8A39A1C2C335"),
+            URLQueryItem(name: "login", value: "true")
+        ] : nil
+        guard let url = c.url else { throw PronoteFailure("Adresse Pronote invalide.") }
+        return url
+    }
+
+    func connectQR(_ json: String, pin: String, accountPIN: String? = nil) async throws {
+        await acquire()
+        defer { release() }
+        guard pin.count == 4, let data = json.data(using: .utf8),
+              let qr = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawURL = qr["url"] as? String, let login = qr["login"] as? String,
+              let token = qr["jeton"] as? String else {
+            throw PronoteFailure("QR incomplet. Utilise un nouveau QR Pronote et son PIN à quatre chiffres.")
+        }
+        let key = WireCrypto.md5(Data(pin.utf8))
+        func decrypt(_ value: String) throws -> String {
+            let bytes = try WireCrypto.aes(WireCrypto.unhex(value), key: key, iv: Data(repeating: 0, count: 16), encrypt: false)
+            guard let text = String(data: bytes, encoding: .utf8) else { throw PronoteFailure("PIN incorrect.") }
+            return text
+        }
+        let credential = LocalCredential(url: rawURL, username: try decrypt(login), password: try decrypt(token),
+                                         uuid: UUID().uuidString, identifier: nil, mobile: true)
+        try await establish(credential, registering: true, accountPIN: accountPIN)
+    }
+
+    func connectPassword(url: String, username: String, password: String, accountPIN: String? = nil) async throws {
+        await acquire()
+        defer { release() }
+        guard !username.isEmpty, !password.isEmpty else { throw PronoteFailure("Identifiant et mot de passe requis.") }
+        let credential = LocalCredential(url: url, username: username, password: password,
+                                         uuid: UUID().uuidString, identifier: nil, mobile: false)
+        try await establish(credential, registering: false, accountPIN: accountPIN)
+    }
+
+    private func webCookies() async -> [HTTPCookie] {
+        await withCheckedContinuation { continuation in
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        }
+    }
+
+    private func entURL(_ raw: String) throws -> URL {
+        let base = try validatedURL(raw, mobile: false)
+        var c = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+        c.queryItems = [URLQueryItem(name: "login", value: "true")]
+        guard let url = c.url else { throw PronoteFailure("Lien ENT invalide.") }
+        return url
+    }
+
+    func connectENT(url: String) async throws {
+        await acquire()
+        defer { release() }
+        let credential = LocalCredential(url: url, username: "", password: "", uuid: UUID().uuidString,
+                                         identifier: nil, mobile: false, ent: true)
+        try await establish(credential, registering: false)
+    }
+
+    private func establish(_ input: LocalCredential, registering: Bool, accountPIN: String? = nil) async throws {
+        let url = try input.ent ? entURL(input.url) : validatedURL(input.url, mobile: input.mobile)
+        let cookies = input.ent ? await webCookies() : []
+        let candidate = PronoteWire(cookies: cookies)
+        try await candidate.initialise(url: url, identifier: input.identifier)
+        try await candidate.authenticate(username: input.username, password: input.password, uuid: input.uuid,
+                                         mobile: input.mobile, registering: registering, ent: input.ent, accountPIN: accountPIN)
+        var saved = input
+        saved.identifier = candidate.clientIdentifier
+        if registering {
+            guard let token = candidate.mobilePassword else { throw PronoteFailure("Pronote n’a pas fourni de jeton mobile.") }
+            saved.password = token
+        }
+        try CredentialVault.save(saved)
+        wire = candidate
+        invalidate()
+    }
+
+    private func ensureSession() async throws -> PronoteWire {
+        if let wire { return wire }
+        guard let saved = CredentialVault.read() else { throw PronoteFailure("Connecte ton compte Pronote.") }
+        let cookies = saved.ent ? await webCookies() : []
+        let candidate = PronoteWire(cookies: cookies)
+        let url = try saved.ent ? entURL(saved.url) : validatedURL(saved.url, mobile: saved.mobile)
+        try await candidate.initialise(url: url, identifier: saved.identifier)
+        try await candidate.authenticate(username: saved.username, password: saved.password, uuid: saved.uuid,
+                                         mobile: saved.mobile, registering: false, ent: saved.ent)
+        var updated = saved
+        updated.identifier = candidate.clientIdentifier
+        if saved.mobile, let token = candidate.mobilePassword { updated.password = token }
+        try CredentialVault.save(updated)
+        wire = candidate
+        return candidate
+    }
+
+    func disconnect() {
+        CredentialVault.delete()
+        wire = nil
+        invalidate()
+        for key in ["native.snapshots", "native.alerts", "native.alertSequence"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        SharedSchedule.clear()
+    }
+    private func invalidate() {
+        gradeCache = nil
+        lessonCache = nil
+        cacheDate = .distantPast
+    }
+
+    private func object(_ value: Any?) -> [String: Any] { value as? [String: Any] ?? [:] }
+    private func value(_ input: Any?) -> Any? { (input as? [String: Any])?["V"] ?? input }
+    private func text(_ input: Any?) -> String {
+        if let s = value(input) as? String { return s }
+        if let n = value(input) as? NSNumber { return n.stringValue }
+        return ""
+    }
+    private func list(_ input: Any?) -> [[String: Any]] { value(input) as? [[String: Any]] ?? [] }
+    private func date(_ string: String) -> Date? {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        for format in ["dd/MM/yyyy HH:mm:ss", "dd/MM/yyyy", "dd/MM/yy HH'h'mm", "dd/MM/yy"] {
+            f.dateFormat = format
+            if let d = f.date(from: string) { return d }
+        }
+        return nil
+    }
+    private func iso(_ d: Date?, dayOnly: Bool = false) -> String {
+        guard let d else { return "" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = dayOnly ? "yyyy-MM-dd" : "yyyy-MM-dd'T'HH:mm:ss"
+        return f.string(from: d)
+    }
+    private func number(_ string: String) -> Double? { Double(string.replacingOccurrences(of: ",", with: ".")) }
+    private func gradeText(_ input: Any?) -> String {
+        let s = text(input)
+        guard s.hasPrefix("|") else { return s }
+        let labels = ["Absent", "Dispensé", "Non noté", "Inapte", "Non rendu", "Absent zéro", "Non rendu zéro", "Félicitations"]
+        if let n = s.dropFirst().first?.wholeNumberValue, (1...labels.count).contains(n) { return labels[n - 1] }
+        return s
+    }
+    private func grades(_ w: PronoteWire) async throws -> [String: Any] {
+        if let gradeCache, Date().timeIntervalSince(cacheDate) < 60 { return gradeCache }
+        let periods = list(w.general["ListePeriodes"])
+        var output: [[String: Any]] = []
+        var current = ""
+        for p in periods {
+            let id = text(p["N"]), name = text(p["L"])
+            let result = try await w.post("DernieresNotes", tab: 198, data: ["Periode": ["N": id, "L": name]])
+            let rawGrades = list(result["listeDevoirs"]).map { g -> [String: Any] in
+                let grade = gradeText(g["note"])
+                let out = gradeText(g["bareme"])
+                var row: [String: Any] = [
+                    "id": text(g["N"]), "subject": text(object(value(g["service"]))["L"]),
+                    "grade": grade, "out_of": out, "out_of_num": number(out) ?? 20,
+                    "coefficient": number(text(g["coefficient"])) ?? 1,
+                    "average": gradeText(g["moyenne"]), "comment": text(g["commentaire"]),
+                    "date": iso(date(text(g["date"])), dayOnly: true)
+                ]
+                if let n = number(grade) { row["grade_num"] = n }
+                return row
+            }
+            let averages = list(result["listeServices"]).map { a -> [String: Any] in
+                var row: [String: Any] = ["subject": text(a["L"]), "student": gradeText(a["moyEleve"]),
+                                          "class_average": gradeText(a["moyClasse"])]
+                if let n = number(gradeText(a["moyEleve"])) { row["student_num"] = n }
+                return row
+            }
+            output.append(["id": id, "name": name, "grades": rawGrades, "averages": averages,
+                           "overall_average": gradeText(result["moyGenerale"]),
+                           "class_overall_average": gradeText(result["moyGeneraleClasse"])])
+            if let start = date(text(p["dateDebut"])), let end = date(text(p["dateFin"])),
+               Date() >= start && Date() <= end.addingTimeInterval(86400) { current = name }
+        }
+        let result: [String: Any] = ["current_period": current.isEmpty ? (output.last?["name"] as? String ?? "") : current,
+                                     "periods": output]
+        gradeCache = result
+        cacheDate = .now
+        return result
+    }
+    private func week(_ d: Date, _ w: PronoteWire) throws -> Int {
+        guard let first = date(text(w.general["PremierLundi"])) else { throw PronoteFailure("Calendrier scolaire indisponible.") }
+        let cal = Calendar.current
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: first), to: cal.startOfDay(for: d)).day ?? 0
+        return 1 + Int(floor(Double(days) / 7))
+    }
+    private func lessons(_ w: PronoteWire, days: Int) async throws -> [[String: Any]] {
+        let today = Calendar.current.startOfDay(for: .now)
+        let end = Calendar.current.date(byAdding: .day, value: max(1, min(days, 21)), to: today) ?? today
+        let first = try week(today, w), last = try week(end, w)
+        var rows: [[String: Any]] = []
+        for n in first...max(first, last) {
+            let result = try await w.post("PageEmploiDuTemps", tab: 16, data: [
+                "ressource": w.resource, "Ressource": w.resource, "avecAbsencesEleve": false,
+                "avecConseilDeClasse": true, "estEDTPermanence": false, "avecAbsencesRessource": true,
+                "avecDisponibilites": true, "avecInfosPrefsGrille": true, "NumeroSemaine": n, "numeroSemaine": n
+            ])
+            for l in list(result["ListeCours"]) {
+                guard let start = date(text(l["DateDuCours"])), start >= today && start <= end else { continue }
+                let finish = date(text(l["DateDuCoursFin"])) ?? start.addingTimeInterval(3600)
+                let details = list(l["ListeContenus"])
+                let subject = details.first { ($0["G"] as? Int) == 16 }
+                let teachers = details.filter { ($0["G"] as? Int) == 3 }.map { text($0["L"]) }
+                let rooms = details.filter { ($0["G"] as? Int) == 17 }.map { text($0["L"]) }
+                rows.append(["id": text(l["N"]), "subject": subject.map { text($0["L"]) } ?? "Cours",
+                             "teacher": teachers.joined(separator: ", "), "room": rooms.joined(separator: ", "),
+                             "start": iso(start), "end": iso(finish), "cancelled": l["estAnnule"] as? Bool ?? false,
+                             "status": text(l["Statut"])])
+            }
+        }
+        rows.sort { ($0["start"] as? String ?? "") < ($1["start"] as? String ?? "") }
+        lessonCache = rows
+        return rows
+    }
+    private func homework(_ w: PronoteWire) async throws -> [[String: Any]] {
+        let today = Date()
+        let end = Calendar.current.date(byAdding: .day, value: 14, to: today) ?? today
+        let result = try await w.post("PageCahierDeTexte", tab: 88, data: [
+            "domaine": ["_T": 8, "V": "[\(try week(today, w))..\(try week(end, w))]"]
+        ])
+        return list(result["ListeTravauxAFaire"]).compactMap { h -> [String: Any]? in
+            guard let d = date(text(h["PourLe"])), d >= Calendar.current.startOfDay(for: today) else { return nil }
+            let description = text(h["descriptif"]).replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            return ["id": text(h["N"]), "subject": text(object(value(h["Matiere"]))["L"]),
+                    "description": description, "date": iso(d, dayOnly: true), "done": h["TAFFait"] as? Bool ?? false]
+        }
+    }
+
+    private func syncAlerts(grades: [String: Any], lessons: [[String: Any]]) {
+        let defaults = UserDefaults.standard
+        var snapshot: [String: String] = [:]
+        var descriptions: [String: (String, String, String)] = [:]
+        for period in list(grades["periods"]) {
+            for g in list(period["grades"]) {
+                let id = "grade:" + text(g["id"])
+                snapshot[id] = text(g["grade"]) + "/" + text(g["out_of"])
+                descriptions[id] = ("grades", "Note en " + text(g["subject"]), snapshot[id] ?? "")
+            }
+            for a in list(period["averages"]) {
+                let id = "average:" + text(period["id"]) + ":" + text(a["subject"])
+                snapshot[id] = text(a["student"])
+                descriptions[id] = ("averages", "Moyenne en " + text(a["subject"]), snapshot[id] ?? "")
+            }
+        }
+        for l in lessons {
+            let id = "lesson:" + text(l["id"])
+            snapshot[id] = [text(l["start"]), text(l["room"]), text(l["teacher"]), text(l["cancelled"])].joined(separator: "|")
+            descriptions[id] = ("timetable", "Cours modifié · " + text(l["subject"]),
+                                text(l["cancelled"]) == "1" ? "Cours annulé" : text(l["room"]) + " · " + text(l["start"]))
+        }
+        let old = defaults.dictionary(forKey: "native.snapshots") as? [String: String]
+        var alerts = defaults.array(forKey: "native.alerts") as? [[String: Any]] ?? []
+        var sequence = defaults.integer(forKey: "native.alertSequence")
+        if let old {
+            for (id, value) in snapshot.sorted(by: { $0.key < $1.key }) {
+                let changed = old[id].map { $0 != value } ?? id.hasPrefix("grade:")
+                guard changed, let detail = descriptions[id] else { continue }
+                sequence += 1
+                alerts.insert(["id": sequence, "category": detail.0, "title": detail.1, "body": detail.2,
+                               "created_at": ISO8601DateFormatter().string(from: .now), "is_read": false], at: 0)
+            }
+        }
+        defaults.set(snapshot, forKey: "native.snapshots")
+        defaults.set(Array(alerts.prefix(100)), forKey: "native.alerts")
+        defaults.set(sequence, forKey: "native.alertSequence")
+    }
+
+    func response(_ path: String) async throws -> Data {
+        await acquire()
+        defer { release() }
+        let endpoint = path.split(separator: "?").first.map(String.init) ?? path
+        if endpoint == "/auth/status", CredentialVault.read() == nil {
+            return try JSONSerialization.data(withJSONObject: ["connected": false])
+        }
+        if endpoint == "/notifications/preferences" {
+            return try JSONSerialization.data(withJSONObject: UserDefaults.standard.dictionary(forKey: "native.preferences") ?? [
+                "grades": true, "averages": true, "timetable": true, "homework": true, "announcements": true, "school_life": true
+            ])
+        }
+        let w: PronoteWire
+        do { w = try await ensureSession() } catch { wire = nil; throw error }
+        do {
+            let result: [String: Any]
+            switch endpoint {
+            case "/auth/status":
+                result = ["connected": true, "student_name": text(w.resource["L"]),
+                          "school_name": text(object(value(w.resource["Etablissement"]))["L"]),
+                          "class_name": text(object(w.resource["classeDEleve"])["L"])]
+            case "/grades": result = try await grades(w)
+            case "/timetable":
+                let days = Int(path.components(separatedBy: "days=").last ?? "") ?? 7
+                result = ["lessons": try await lessons(w, days: days)]
+            case "/dashboard":
+                let g = try await grades(w)
+                let periods = list(g["periods"])
+                let period = periods.first { text($0["name"]) == text(g["current_period"]) } ?? periods.last
+                let l = try await lessons(w, days: 7)
+                let h = (try? await homework(w)) ?? []
+                result = ["student_name": text(w.resource["L"]), "overall_average": text(period?["overall_average"]),
+                          "next_lessons": Array(l.filter { text($0["end"]) > iso(.now) }.prefix(5)),
+                          "upcoming_homework": Array(h.prefix(5)), "unread_notifications": 0]
+            case "/notifications":
+                let g = try await grades(w)
+                let l = try await lessons(w, days: 7)
+                syncAlerts(grades: g, lessons: l)
+                let prefs = UserDefaults.standard.dictionary(forKey: "native.preferences") as? [String: Bool] ?? [:]
+                let alerts = (UserDefaults.standard.array(forKey: "native.alerts") as? [[String: Any]] ?? [])
+                    .filter { prefs[text($0["category"])] ?? true }
+                result = ["notifications": alerts]
+            default: throw PronoteFailure("Fonction indisponible.")
+            }
+            return try JSONSerialization.data(withJSONObject: result)
+        } catch {
+            wire = nil
+            invalidate()
+            throw error
+        }
+    }
+
+    func updatePreferences(_ prefs: [String: Bool]) {
+        UserDefaults.standard.set(prefs, forKey: "native.preferences")
+    }
+}

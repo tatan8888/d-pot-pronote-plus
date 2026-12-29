@@ -9,11 +9,35 @@ targets:
     platform: iOS
     sources:
       - path: PronotePlus
+      - path: Shared
+    dependencies:
+      - target: ScheduleWidget
+        embed: true
     settings:
       base:
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         PRODUCT_BUNDLE_IDENTIFIER: com.pronoteplus.app
         INFOPLIST_FILE: PronotePlus/Info.plist
         CODE_SIGN_ENTITLEMENTS: PronotePlus/PronotePlus.entitlements
         SWIFT_VERSION: "5.0"
+        OTHER_LDFLAGS: "-lz"
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "Royal Nuit"
+  ScheduleWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widget
+        excludes: ["Info.plist", "*.entitlements"]
+      - path: Shared
+      - path: PronotePlus/Models/Models.swift
+    settings:
+      base:
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.pronoteplus.app.schedule
+        INFOPLIST_FILE: Widget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Widget/Widget.entitlements
+        SWIFT_VERSION: "5.0"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES

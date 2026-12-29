@@ -1,6 +1,8 @@
 import Foundation
 import Security
 import SwiftUI
+import UserNotifications
+import UIKit
 
 private struct ConnectionError: LocalizedError {
     let message: String
@@ -52,9 +54,18 @@ final class APIClient: ObservableObject {
     @Published var apiToken: String {
         didSet { TokenStore.save(apiToken) }
     }
+    @Published var useServer: Bool {
+        didSet { UserDefaults.standard.set(useServer, forKey: "connection.useServer") }
+    }
+    @Published var pushEnabled: Bool {
+        didSet { UserDefaults.standard.set(pushEnabled, forKey: "notifications.remote") }
+    }
+    @Published var pushStatus: String?
 
     private init() {
         let defaults = UserDefaults.standard
+        useServer = defaults.bool(forKey: "connection.useServer")
+        pushEnabled = defaults.bool(forKey: "notifications.remote")
         serverURL = defaults.string(forKey: "server_url") ?? ""
         let oldToken = defaults.string(forKey: "api_token") ?? ""
         apiToken = TokenStore.read() ?? oldToken
@@ -72,6 +83,7 @@ final class APIClient: ObservableObject {
         !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+    var hasAccount: Bool { useServer ? hasServerConfiguration : NativePronote.shared.hasAccount }
 
     private func makeRequest(path: String, method: String = "GET", body: Data? = nil) throws -> URLRequest {
         guard hasServerConfiguration else {
@@ -104,6 +116,10 @@ final class APIClient: ObservableObject {
     }
 
     func fetch<T: Decodable>(_ path: String) async throws -> T {
+        if !useServer {
+            let data = try await NativePronote.shared.response(path)
+            return try JSONDecoder().decode(T.self, from: data)
+        }
         let req = try makeRequest(path: path)
         let (data, response) = try await URLSession.shared.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
@@ -128,7 +144,9 @@ final class APIClient: ObservableObject {
         } catch {
             isConnected = false
             if let urlError = error as? URLError, urlError.code != .badURL {
-                lastError = "Serveur inaccessible. Vérifiez que Tailscale est connecté et que le serveur Termux fonctionne."
+                lastError = useServer
+                    ? "Serveur inaccessible. Vérifiez Tailscale et le serveur Termux."
+                    : "Pronote est inaccessible. Vérifie ta connexion et réessaie."
             } else {
                 lastError = error.localizedDescription
             }
@@ -136,6 +154,11 @@ final class APIClient: ObservableObject {
     }
 
     func loginWithQR(qrJSON: String, pin: String) async throws {
+        if !useServer {
+            try await NativePronote.shared.connectQR(qrJSON, pin: pin)
+            await checkStatus()
+            return
+        }
         guard let qrData = qrJSON.data(using: .utf8),
               let qrDict = try JSONSerialization.jsonObject(with: qrData) as? [String: Any] else {
             throw NSError(domain: "PronotePlus", code: 1, userInfo: [NSLocalizedDescriptionKey: "QR code invalide"])
@@ -155,15 +178,76 @@ final class APIClient: ObservableObject {
     }
 
     func registerDeviceToken(_ token: String) async {
-        guard !apiToken.isEmpty else { return }
+        guard pushEnabled, useServer, hasServerConfiguration else { return }
         let body = try? JSONSerialization.data(withJSONObject: ["device_token": token])
         guard let req = try? makeRequest(path: "/devices/register", method: "POST", body: body) else { return }
-        _ = try? await URLSession.shared.data(for: req)
+        do {
+            let (_, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                pushStatus = "Le serveur a refusé le jeton APNs."
+                return
+            }
+            pushStatus = "Notifications push enregistrées sur le serveur."
+        } catch { pushStatus = "Impossible d’enregistrer le jeton sur le serveur." }
+    }
+
+    func setPushEnabled(_ enabled: Bool) async {
+        guard enabled else {
+            pushEnabled = false
+            UIApplication.shared.unregisterForRemoteNotifications()
+            pushStatus = "Notifications push désactivées."
+            return
+        }
+        guard useServer, hasServerConfiguration else {
+            pushEnabled = false
+            pushStatus = "Les push nécessitent un serveur APNs configuré et une signature autorisée."
+            return
+        }
+        do {
+            let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            guard allowed else {
+                pushEnabled = false
+                pushStatus = "Autorise les notifications dans les réglages iOS."
+                return
+            }
+            pushEnabled = true
+            pushStatus = "Enregistrement auprès d’Apple…"
+            UIApplication.shared.registerForRemoteNotifications()
+        } catch { pushEnabled = false; pushStatus = error.localizedDescription }
     }
 
     func updatePreferences(_ prefs: [String: Bool]) async {
+        if !useServer {
+            NativePronote.shared.updatePreferences(prefs)
+            return
+        }
         let body = try? JSONSerialization.data(withJSONObject: ["preferences": prefs])
         guard let req = try? makeRequest(path: "/notifications/preferences", method: "PUT", body: body) else { return }
         _ = try? await URLSession.shared.data(for: req)
+    }
+
+    func loginWithPassword(url: String, username: String, password: String, accountPIN: String? = nil) async throws {
+        try await NativePronote.shared.connectPassword(url: url, username: username, password: password, accountPIN: accountPIN)
+        useServer = false
+        await checkStatus()
+    }
+
+    func loginDirectQR(_ json: String, pin: String, accountPIN: String? = nil) async throws {
+        try await NativePronote.shared.connectQR(json, pin: pin, accountPIN: accountPIN)
+        useServer = false
+        await checkStatus()
+    }
+
+    func loginENT(url: String) async throws {
+        try await NativePronote.shared.connectENT(url: url)
+        useServer = false
+        await checkStatus()
+    }
+
+    func disconnect() {
+        if !useServer { NativePronote.shared.disconnect() }
+        isConnected = false
+        studentName = ""
+        lastError = nil
     }
 }
