@@ -3,7 +3,7 @@ options:
   bundleIdPrefix: com.pronoteplus
   deploymentTarget:
     iOS: "16.0"
-      watchOS: "10.0"
+    watchOS: "10.0"
 targets:
   PronotePlus:
     type: application
