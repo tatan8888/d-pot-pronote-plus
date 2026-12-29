@@ -174,7 +174,7 @@ struct ContentView: View {
         }
     }
 
-    var body: some View {
+    private var navigationLayout: some View {
         presentedLayout
         .onOpenURL { url in
             guard url.scheme == "pronoteplus" else { return }
@@ -183,30 +183,41 @@ struct ContentView: View {
         }
         .onChange(of: api.cacheIdentifier) { _, id in restore(id) }
         .onAppear { restore(api.cacheIdentifier) }
+    }
+
+    private var activeLayout: some View {
+        navigationLayout
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                library.reloadFromDisk()
-                ENTHomeworkSync.shared.refresh()
-                if study.options.calendar { Task { await StudyCalendarExporter.shared.refresh(api: api) } }
-                if page == .home && homeFollowsNextClass {
-                    let remaining = (snapshot.schedules[ClassicDates.key(homeDay)] ?? []).contains {
-                        isUpcomingClass($0)
-                    }
-                    if !remaining {
-                        homeDay = .now
-                        lastFetch.removeValue(forKey: loadKey)
-                        Task { await load(force: true) }
-                    }
-                }
-            }
+            if phase == .active { handleActivation() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .entHomeworkUpdated)) { _ in
             library.reloadFromDisk()
         }
+    }
+
+    private func handleActivation() {
+        library.reloadFromDisk()
+        ENTHomeworkSync.shared.refresh()
+        if study.options.calendar { Task { await StudyCalendarExporter.shared.refresh(api: api) } }
+        guard page == .home && homeFollowsNextClass else { return }
+        let remaining = (snapshot.schedules[ClassicDates.key(homeDay)] ?? []).contains { isUpcomingClass($0) }
+        if !remaining {
+            homeDay = .now
+            lastFetch.removeValue(forKey: loadKey)
+            Task { await load(force: true) }
+        }
+    }
+
+    private var loadingLayout: some View {
+        activeLayout
         .task(id: loadKey + "|" + String(network.isOnline)) { await load() }
         .task(id: String(study.options.calendar) + "|" + String(network.isOnline) + "|" + String(api.isConnected) + "|" + (api.cacheIdentifier ?? "")) {
             if study.options.calendar { await StudyCalendarExporter.shared.refresh(api: api) }
         }
+    }
+
+    var body: some View {
+        loadingLayout
         .task(id: String(api.isConnected) + "|" + (api.cacheIdentifier ?? "") + "|" + String(network.isOnline)) {
             guard (api.isConnected || api.hasCachedData), !api.useServer,
                   let response: ProfilePhotoResponse = try? await api.fetch("/profile/photo"),
