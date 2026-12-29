@@ -69,7 +69,7 @@ enum ENTHomeworkReader {
       }
     }
     const main = document.querySelector('main,[role="main"]') || document.body;
-    const empty = homeworkPage && /aucun (?:travail|devoir)|pas de (?:travail a faire|devoir)/.test(normalize(main?.innerText));
+    const empty = homeworkPage && /aucun (?:travail|devoir)|pas de (?:travail a faire|devoir)/.test(normalize(main?.innerText || main?.textContent));
     return {page:homeworkPage, empty, items:items.slice(0, 200), link:link ? link.href : null};
     """#
 }
