@@ -72,7 +72,7 @@ struct ContentView: View {
         return "\(page.rawValue)|\(day)|\(selection)|\(api.isConnected)"
     }
 
-    var body: some View {
+    private var layout: some View {
         ZStack(alignment: .trailing) {
             ClassicBackground()
             VStack(spacing: 0) {
@@ -127,6 +127,10 @@ struct ContentView: View {
             .allowsHitTesting(menu)
             .accessibilityHidden(!menu)
         }
+    }
+
+    private var presentedLayout: some View {
+        layout
         .environmentObject(style)
         .environmentObject(study)
         .environmentObject(library)
@@ -168,6 +172,10 @@ struct ContentView: View {
                 .environmentObject(previews)
                 .environmentObject(style)
         }
+    }
+
+    var body: some View {
+        presentedLayout
         .onOpenURL { url in
             guard url.scheme == "pronoteplus" else { return }
             if url.host == "homework" { go(.homework) }
