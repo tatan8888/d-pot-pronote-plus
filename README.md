@@ -12,6 +12,8 @@ L’IPA est fournie sans signature pour permettre à Ksign de la signer. Un cert
 
 ## Démarrer le serveur sur Android
 
+Une installation guidée est disponible dans `tools/install_termux.sh`. Sur le Redmi, placer ce script et l’archive du serveur dans Téléchargements sous les noms `install_termux.sh` et `PronotePlus-backend-8765.zip`. Dans une nouvelle session Termux, lancer `termux-setup-storage`, autoriser le stockage, puis `bash ~/storage/downloads/install_termux.sh`. Le script installe les dépendances dans un environnement séparé, crée une clé privée et démarre le serveur sur le port 8765. Il conserve un fichier `.env` existant.
+
 Télécharger l’artefact **PronotePlus-Android** de la même exécution et extraire le ZIP extérieur puis `PronotePlus-backend.zip` dans le stockage privé de Termux. Une copie des sources se trouve aussi dans `backend/`.
 
 Dans Termux, depuis le dossier extrait, installer Python et les dépendances.
