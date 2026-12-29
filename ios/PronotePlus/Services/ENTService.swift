@@ -52,6 +52,18 @@ enum ENTService {
     }
 
     @MainActor
+    private static func evaluate(_ script: String, arguments: [String: Any], in webView: WKWebView) async -> Any? {
+        await withCheckedContinuation { continuation in
+            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { result in
+                switch result {
+                case .success(let value): continuation.resume(returning: value)
+                case .failure: continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    @MainActor
     static func serviceLink(in webView: WKWebView, destination: ENTDestination) async -> URL? {
         guard let label = destination.menuLabel?.lowercased(),
               let portal = webView.url, isPortal(portal) else { return nil }
@@ -64,9 +76,8 @@ enum ENTService {
             .some(text => normalized(text) === label));
         return matching ? matching.href : null;
         """#
-        guard let result = try? await webView.callAsyncJavaScript(
-            script, arguments: ["label": label], in: nil, in: .defaultClient
-        ), let href = result as? String, let url = URL(string: href), isPortal(url),
+        guard let result = await evaluate(script, arguments: ["label": label], in: webView),
+              let href = result as? String, let url = URL(string: href), isPortal(url),
            url.host?.lowercased() == portal.host?.lowercased() else { return nil }
         return url
     }
@@ -74,9 +85,9 @@ enum ENTService {
     @MainActor
     static func selectedText(in webView: WKWebView) async -> String {
         guard let url = webView.url, isPortal(url),
-              let result = try? await webView.callAsyncJavaScript(
+              let result = await evaluate(
                 "return window.getSelection()?.toString().slice(0, 10000) || '';",
-                arguments: [:], in: nil, in: .defaultClient
+                arguments: [:], in: webView
               ) else { return "" }
         return (result as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }

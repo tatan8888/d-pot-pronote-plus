@@ -190,7 +190,7 @@ struct ENTConnectionView: View {
     private var homeworkImport: some View {
         NavigationStack {
             Form {
-                Section("Devoir ENT") {
+                Section {
                     TextField("Matière", text: $subject)
                     DatePicker("À faire pour le", selection: $dueDate, displayedComponents: .date)
                     TextField("Consignes", text: $instructions, axis: .vertical)
@@ -199,6 +199,8 @@ struct ENTConnectionView: View {
                         guard let copied = values.first else { return }
                         instructions = String(copied.prefix(10_000))
                     }
+                } header: {
+                    Text("Devoir ENT")
                 } footer: {
                     Text("Vérifie la date et les consignes avant d’ajouter ce devoir. Tu peux sélectionner ou copier le texte du cahier de textes.")
                 }
