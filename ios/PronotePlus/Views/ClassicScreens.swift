@@ -154,8 +154,10 @@ struct ClassicTimetable: View {
                 PeriodSelector(title: ClassicDates.day(day), previous: { day = ClassicDates.adding(-1, to: day) },
                                next: { day = ClassicDates.adding(1, to: day) })
             }
-            Text(showDay ? "Emploi du temps" : ClassicDates.day(day))
-                .font(style.font(16, weight: .semibold)).foregroundStyle(style.accent).frame(maxWidth: .infinity)
+            if showDay {
+                Text("Emploi du temps")
+                    .font(style.font(16, weight: .semibold)).foregroundStyle(style.accent).frame(maxWidth: .infinity)
+            }
             if lessons.isEmpty {
                 Text(isAvailable ? "Pas de cours" : "Cette journée n’a pas encore été enregistrée.")
                     .foregroundStyle(style.muted).padding()
@@ -267,8 +269,8 @@ struct ClassicGrades: View {
                     Button { searching = true } label: { Image(systemName: "magnifyingglass").padding(12) }
                         .background(style.header, in: Circle()).foregroundStyle(.white)
                 }
-            }
-            if style.preferences.charts { GradeChart(grades: filtered) }
+            }.padding(.horizontal, 18)
+            if style.preferences.charts { GradeChart(grades: filtered).padding(.horizontal, 8) }
             if let period {
                 if bySubject {
                     let subjects = Array(Set(filtered.map(\.subject))).sorted()
@@ -279,7 +281,7 @@ struct ClassicGrades: View {
                             Text(subject).font(.headline)
                             Spacer()
                             Text(avg?.student.isEmpty == false ? avg!.student : "—").font(.headline)
-                        }.foregroundStyle(style.accent).padding(10)
+                        }.foregroundStyle(style.accent).padding(.horizontal, 20).padding(.vertical, 12)
                         ForEach(filtered.filter { $0.subject == subject }) { grade in gradeRow(grade, grouped: true) }
                     }
                 } else {
@@ -318,8 +320,8 @@ struct ClassicGrades: View {
                     Spacer(minLength: 4)
                     Text(previews.display(grade, scope: api.cacheIdentifier ?? "local"))
                         .font(style.font(15, weight: .semibold))
-                }.padding(.horizontal, 12).padding(.vertical, 16)
-                ClassicDivider()
+                }.padding(.leading, 20).padding(.trailing, 24).padding(.vertical, grouped ? 15 : 17)
+                ClassicDivider().padding(.horizontal, 8)
             }.background(style.surface)
         }.buttonStyle(.plain)
     }

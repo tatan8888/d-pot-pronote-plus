@@ -182,7 +182,10 @@ struct ContentView: View {
             if url.host == "schedule" { go(.timetable) }
         }
         .onChange(of: api.cacheIdentifier) { _, id in restore(id) }
-        .onAppear { restore(api.cacheIdentifier) }
+        .onAppear {
+            restore(api.cacheIdentifier)
+            publishWatch()
+        }
     }
 
     private var activeLayout: some View {
@@ -193,6 +196,7 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .entHomeworkUpdated)) { _ in
             library.reloadFromDisk()
         }
+        .onReceive(library.$items) { items in publishWatch(homework: items) }
     }
 
     private func handleActivation() {
@@ -450,6 +454,7 @@ struct ContentView: View {
                 Button("Autres") { error = "Aucun document supplémentaire n’est disponible dans les données reçues." }.padding(12)
             }.frame(maxWidth: .infinity, alignment: .leading).modifier(ClassicSurface())
         case .settings:
+            WatchSchoolSettings(onChange: { publishWatch() })
             ClassicSettings(subjects: Array(Set(snapshot.grades?.periods.flatMap { $0.averages.map(\.subject) } ?? [])).sorted(),
                             openAccount: { showAccount = true }, openENT: { ent = .home })
         case .forums:
@@ -537,9 +542,25 @@ struct ContentView: View {
         snapshot = id.flatMap { ClassicDiskCache.read($0) } ?? ClassicSnapshot()
         selectedPeriod = ""; lastFetch = [:]; reports = [:]; carnets = [:]; error = nil
         if id == nil { library.clear() }
+        publishWatch()
     }
     private func save() {
         if let id = activeCache { ClassicDiskCache.write(snapshot, id: id) }
+        publishWatch()
+    }
+
+    private func publishWatch(homework: [LocalHomework]? = nil) {
+        guard activeCache == api.cacheIdentifier else { return }
+        let rows = homework ?? library.items
+        let account = activeCache ?? (rows.isEmpty ? nil : "ent-local")
+        let value = WatchSchoolSnapshot(account: account, school: snapshot, homework: rows,
+                                        options: WatchSchoolSettings.options)
+        WatchSchoolSync.shared.publish(value) { change in
+            let currentAccount = api.cacheIdentifier ?? (library.items.isEmpty ? nil : "ent-local")
+            guard change.account == currentAccount else { return }
+            library.setCompletion(change.done, id: change.id)
+            publishWatch()
+        }
     }
     private func fresh(_ key: String, force: Bool) -> Bool {
         !force && (lastFetch[key].map { Date().timeIntervalSince($0) < 180 } ?? false)

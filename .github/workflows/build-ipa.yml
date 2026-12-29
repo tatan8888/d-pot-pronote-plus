@@ -76,6 +76,59 @@ jobs:
           path: ${{ runner.temp }}/package/PronotePlus-Ksign.ipa
           if-no-files-found: error
           retention-days: 30
+      - name: Build Apple Watch companion
+        working-directory: ios
+        run: |
+          xcodebuild -project PronotePlus.xcodeproj -scheme PronoteWatch \
+            -configuration Release -destination 'generic/platform=watchOS' \
+            -derivedDataPath "$RUNNER_TEMP/watch-derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package iPhone and Watch for WatchBridge
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/package"
+          APP=Payload/PronotePlus.app
+          WATCH="$APP/Watch/PronoteWatch.app"
+          mkdir -p "$APP/Watch"
+          cp -R "$RUNNER_TEMP/watch-derived/Build/Products/Release-watchos/PronoteWatch.app" "$WATCH"
+          test -x "$WATCH/PronoteWatch"
+          test "$(/usr/libexec/PlistBuddy -c 'Print WKCompanionAppBundleIdentifier' "$WATCH/Info.plist")" = com.pronoteplus.app
+          codesign --force --sign - "$WATCH"
+          codesign --force --sign - --entitlements "$RUNNER_TEMP/app.entitlements" "$APP"
+          codesign --verify --deep "$APP"
+          zip -qr PronotePlus-WatchBridge.ipa Payload
+          unzip -tq PronotePlus-WatchBridge.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PronotePlus-WatchBridge
+          path: ${{ runner.temp }}/package/PronotePlus-WatchBridge.ipa
+          if-no-files-found: error
+          retention-days: 30
+      - name: Capture Watch simulator previews
+        continue-on-error: true
+        timeout-minutes: 8
+        working-directory: ios
+        run: |
+          set -eu
+          DEVICE=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; print(next((d["udid"] for r, ds in json.load(sys.stdin)["devices"].items() if "watchOS" in r for d in ds if "Series" in d["name"]), ""))')
+          test -n "$DEVICE" || { echo "No watchOS simulator is installed on this runner."; exit 1; }
+          xcodebuild -project PronotePlus.xcodeproj -scheme PronoteWatch \
+            -configuration Debug -destination 'generic/platform=watchOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/watch-preview-derived" CODE_SIGNING_ALLOWED=NO build
+          xcrun simctl boot "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl install "$DEVICE" "$RUNNER_TEMP/watch-preview-derived/Build/Products/Debug-watchsimulator/PronoteWatch.app"
+          mkdir -p "$RUNNER_TEMP/watch-previews"
+          for PAGE in Pronote+ Cours Devoirs Notes; do
+            SIMCTL_CHILD_PRONOTE_WATCH_DEMO="$PAGE" xcrun simctl launch --terminate-running-process "$DEVICE" com.pronoteplus.app.watchkitapp
+            sleep 2
+            xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/watch-previews/$PAGE.png"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PronotePlus-Watch-previews
+          path: ${{ runner.temp }}/watch-previews/*.png
+          if-no-files-found: ignore
       - name: Package Android server
         run: |
           python3 - <<'PY'

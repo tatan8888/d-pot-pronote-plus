@@ -103,9 +103,14 @@ final class HomeworkLibrary: ObservableObject {
         persist()
     }
     func toggle(_ id: String) {
+        guard let item = items.first(where: { $0.id == id }) else { return }
+        setCompletion(!item.done, id: id)
+    }
+    func setCompletion(_ done: Bool, id: String) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        items[index].done.toggle()
-        SharedHomework.setDone(items[index].done, id: id)
+        guard items[index].done != done else { return }
+        items[index].done = done
+        SharedHomework.setDone(done, id: id)
         persist()
     }
     func refreshCompletion() {
