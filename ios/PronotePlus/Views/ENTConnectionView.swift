@@ -8,6 +8,7 @@ struct ENTConnectionView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @ObservedObject private var sync = ENTHomeworkSync.shared
     @AppStorage(ENTService.portalPreference) private var portal = ENTService.defaultPortal
     @StateObject private var browser = ENTBrowserController()
     @State private var activePortal: URL?
@@ -41,7 +42,7 @@ struct ENTConnectionView: View {
             .sheet(isPresented: $showImport) { homeworkImport }
         }
         .task {
-            if destination != .home, let url = ENTService.portalURL(from: portal) {
+            if let url = ENTService.portalURL(from: portal) {
                 activePortal = url
             }
         }
@@ -149,6 +150,12 @@ struct ENTConnectionView: View {
                 .frame(maxWidth: .infinity)
                 .padding(8)
                 .background(.bar)
+            }
+            if destination != .messages {
+                VStack(spacing: 4) {
+                    Text(sync.status).font(.footnote).foregroundStyle(.secondary)
+                    if sync.hasPage { Button("Synchroniser maintenant") { sync.refresh() } }
+                }.padding(8)
             }
         }
     }
@@ -357,6 +364,7 @@ private final class ENTBrowserController: NSObject, ObservableObject, WKNavigati
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         updateControls(for: webView)
+        if webView === activeWebView { ENTHomeworkSync.shared.observe(webView) }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

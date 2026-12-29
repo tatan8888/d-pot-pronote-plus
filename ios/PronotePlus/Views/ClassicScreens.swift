@@ -20,12 +20,12 @@ enum ClassicDates {
         return f.string(from: date)
     }
     static func day(_ date: Date) -> String {
-        date.formatted(.dateTime.locale(Locale(identifier: "fr_FR")).weekday(.short).day().month(.abbreviated))
+        date.formatted(.dateTime.locale(Locale(identifier: "fr_FR")).weekday(.wide).day().month(.abbreviated))
     }
     static func time(_ text: String) -> String {
         guard let date = parse(text) else { return "—" }
-        return date.formatted(.dateTime.locale(Locale(identifier: "fr_FR")).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
-            .replacingOccurrences(of: ":", with: "h")
+        let components = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02dh%02d", components.hour ?? 0, components.minute ?? 0)
     }
     static func adding(_ days: Int, to date: Date) -> Date {
         Calendar.current.date(byAdding: .day, value: days, to: date) ?? date
@@ -68,8 +68,9 @@ struct ClassicLessonRow: View {
                 Spacer(minLength: 16)
                 Text(ClassicDates.time(lesson.end))
             }
-            .font(.system(size: style.fontSize - 1)).frame(width: 56)
-            SubjectStripe(subject: lesson.subject)
+            .font(.system(size: style.fontSize - 1))
+            .frame(width: 56, height: style.preferences.compact ? 44 : 88, alignment: .topTrailing)
+            SubjectStripe(subject: lesson.subject).frame(height: style.preferences.compact ? 44 : 88)
             VStack(alignment: .leading, spacing: 3) {
                 Text(lesson.subject).font(.system(size: style.fontSize, weight: .semibold))
                     .strikethrough(lesson.cancelled)
@@ -81,8 +82,8 @@ struct ClassicLessonRow: View {
             Spacer(minLength: 0)
         }
         .foregroundStyle(style.ink)
-        .frame(minHeight: style.preferences.compact ? 54 : 86, alignment: .top)
-        .padding(.vertical, 8)
+        .frame(minHeight: style.preferences.compact ? 54 : 98, alignment: .top)
+        .padding(.vertical, 5)
     }
 }
 
@@ -164,6 +165,8 @@ struct GradeChart: View {
 
 struct ClassicGrades: View {
     @EnvironmentObject var style: ClassicStyle
+    @EnvironmentObject var previews: GradePreviewStore
+    @EnvironmentObject var api: APIClient
     let data: GradesResponse
     @Binding var selectedID: String
     @State private var bySubject = false
@@ -225,16 +228,7 @@ struct ClassicGrades: View {
             }
         }
         .sheet(item: $detail) { grade in
-            NavigationStack {
-                Form {
-                    LabeledContent("Matière", value: grade.subject)
-                    LabeledContent("Date", value: grade.date)
-                    LabeledContent("Note", value: "\(grade.grade)/\(grade.outOf)")
-                    LabeledContent("Coefficient", value: grade.coefficient.formatted())
-                    if !grade.average.isEmpty { LabeledContent("Moyenne classe", value: grade.average) }
-                    if !grade.comment.isEmpty { Text(grade.comment) }
-                }.navigationTitle("Détail de la note")
-            }
+            ClassicGradeDetail(grade: grade, scope: api.cacheIdentifier ?? "local")
         }
     }
     private func tab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -260,7 +254,10 @@ struct ClassicGrades: View {
                         if !grade.average.isEmpty { Text("Moyenne classe : " + grade.average).font(.footnote).foregroundStyle(style.muted) }
                     }
                     Spacer()
-                    Text(grade.outOf.isEmpty ? grade.grade : "\(grade.grade)/\(grade.outOf)")
+                    if previews.value(grade, scope: api.cacheIdentifier ?? "local") != nil {
+                        Image(systemName: "eye").font(.caption).foregroundStyle(style.accent)
+                    }
+                    Text(previews.display(grade, scope: api.cacheIdentifier ?? "local"))
                         .font(.system(size: style.fontSize, weight: .semibold))
                 }.padding(12)
                 ClassicDivider()

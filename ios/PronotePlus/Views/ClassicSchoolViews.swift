@@ -5,6 +5,7 @@ import UIKit
 struct ClassicHomework: View {
     @EnvironmentObject var style: ClassicStyle
     @EnvironmentObject var library: HomeworkLibrary
+    @ObservedObject private var entSync = ENTHomeworkSync.shared
     let openENT: () -> Void
     @State private var weekly = false
     @State private var subject = "Toutes les matières"
@@ -75,6 +76,10 @@ struct ClassicHomework: View {
                 Label("Ouvrir le cahier de textes ENT", systemImage: "safari")
                     .frame(maxWidth: .infinity).padding(12)
             }.buttonStyle(.bordered).tint(style.accent)
+            Text(entSync.status).font(.footnote).foregroundStyle(style.muted)
+            if entSync.hasPage {
+                Button("Synchroniser les devoirs ENT") { entSync.refresh() }
+            }
         }
         .foregroundStyle(style.ink)
         .sheet(item: $detail) { item in
@@ -284,6 +289,7 @@ struct ClassicSettings: View {
     @EnvironmentObject var style: ClassicStyle
     @EnvironmentObject var api: APIClient
     @EnvironmentObject var appearance: AppearanceStore
+    @ObservedObject private var entSync = ENTHomeworkSync.shared
     let subjects: [String]
     let openAccount: () -> Void
     let openENT: () -> Void
@@ -371,6 +377,11 @@ struct ClassicSettings: View {
             group("Connexions") {
                 Button("Configurer Pronote", action: openAccount)
                 Button("Mon ENT Occitanie", action: openENT)
+                Text(entSync.status).font(.footnote).foregroundStyle(style.muted)
+                if entSync.hasPage {
+                    Button("Synchroniser les devoirs ENT") { entSync.refresh() }
+                    Button("Arrêter la synchronisation ENT", role: .destructive) { entSync.forget() }
+                }
             }
             group("Notifications") {
                 notification("Nouvelles notes", "grades")

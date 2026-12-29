@@ -45,12 +45,20 @@ private enum CredentialVault {
 @MainActor
 final class NativePronote {
     static let shared = NativePronote()
+    private let authBlockedKey = "native.authenticationBlocked"
+    private var authenticationBlocked: Bool { UserDefaults.standard.bool(forKey: authBlockedKey) }
+    private func blockAutomaticAuthentication() {
+        UserDefaults.standard.set(true, forKey: authBlockedKey)
+        wire = nil
+        invalidate()
+    }
     private var wire: PronoteWire?
     private var locked = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var gradeCache: [String: Any]?
     private var gradeCachePeriod = ""
     private var lessonCache: [[String: Any]]?
+    private var photoCache: String?
     private var cacheDate = Date.distantPast
     var hasAccount: Bool { CredentialVault.read() != nil }
     var cacheIdentifier: String? { CredentialVault.read().map { ClassicDiskCache.digest($0.uuid) } }
@@ -139,6 +147,16 @@ final class NativePronote {
     }
 
     private func establish(_ input: LocalCredential, registering: Bool, accountPIN: String? = nil) async throws {
+        do {
+            try await establishAttempt(input, registering: registering, accountPIN: accountPIN)
+            UserDefaults.standard.removeObject(forKey: authBlockedKey)
+        } catch {
+            blockAutomaticAuthentication()
+            throw error
+        }
+    }
+
+    private func establishAttempt(_ input: LocalCredential, registering: Bool, accountPIN: String? = nil) async throws {
         let url = try input.ent ? entURL(input.url) : validatedURL(input.url, mobile: input.mobile)
         let cookies = input.ent ? await webCookies() : []
         let candidate = PronoteWire(cookies: cookies)
@@ -158,7 +176,19 @@ final class NativePronote {
 
     private func ensureSession() async throws -> PronoteWire {
         if let wire { return wire }
+        guard !authenticationBlocked else {
+            throw PronoteFailure("Reconnexion automatique suspendue. Vérifie ton accès sur Pronote, puis reconnecte le compte dans les réglages.")
+        }
         guard let saved = CredentialVault.read() else { throw PronoteFailure("Connecte ton compte Pronote.") }
+        do {
+            return try await resumeSession(saved)
+        } catch {
+            blockAutomaticAuthentication()
+            throw error
+        }
+    }
+
+    private func resumeSession(_ saved: LocalCredential) async throws -> PronoteWire {
         let cookies = saved.ent ? await webCookies() : []
         let candidate = PronoteWire(cookies: cookies)
         let url = try saved.ent ? entURL(saved.url) : validatedURL(saved.url, mobile: saved.mobile)
@@ -186,6 +216,7 @@ final class NativePronote {
     private func invalidate() {
         gradeCache = nil
         lessonCache = nil
+        photoCache = nil
         cacheDate = .distantPast
     }
 
@@ -518,6 +549,12 @@ final class NativePronote {
         if endpoint == "/auth/status", CredentialVault.read() == nil {
             return try JSONSerialization.data(withJSONObject: ["connected": false])
         }
+        if endpoint == "/auth/status", authenticationBlocked {
+            return try JSONSerialization.data(withJSONObject: [
+                "connected": false,
+                "error": "Reconnexion automatique suspendue. Reconnecte le compte dans les réglages après avoir vérifié ton accès Pronote."
+            ])
+        }
         if endpoint == "/notifications/preferences" {
             return try JSONSerialization.data(withJSONObject: UserDefaults.standard.dictionary(forKey: "native.preferences") ?? [
                 "grades": true, "averages": true, "timetable": true, "homework": true, "announcements": true, "school_life": true
@@ -528,6 +565,11 @@ final class NativePronote {
         do {
             let result: [String: Any]
             switch endpoint {
+            case "/profile/photo":
+                if photoCache == nil {
+                    photoCache = (try? await w.profilePhoto())?.base64EncodedString() ?? ""
+                }
+                result = ["photo": photoCache ?? ""]
             case "/auth/status":
                 result = ["connected": true, "student_name": text(w.resource["L"]),
                           "school_name": text(object(value(w.resource["Etablissement"]))["L"]),
@@ -579,11 +621,7 @@ final class NativePronote {
             default: throw PronoteFailure("Fonction indisponible.")
             }
             return try JSONSerialization.data(withJSONObject: result)
-        } catch {
-            wire = nil
-            invalidate()
-            throw error
-        }
+        } catch { throw error }
     }
 
     func updatePreferences(_ prefs: [String: Bool]) {

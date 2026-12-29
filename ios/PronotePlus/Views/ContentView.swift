@@ -1,5 +1,6 @@
 import SwiftUI
 import WidgetKit
+import UIKit
 
 private struct SchoolGroup: Identifiable {
     let title: String
@@ -29,9 +30,13 @@ struct ContentView: View {
     @EnvironmentObject private var api: APIClient
     @StateObject private var style = ClassicStyle()
     @StateObject private var library = HomeworkLibrary()
+    @StateObject private var previews = GradePreviewStore()
     @ObservedObject private var live = ScheduleLiveController.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var page: SchoolPage = .home
+    @State private var scrollID = UUID()
+    @State private var profilePhoto: UIImage?
+    @State private var homeGrade: GradeItem?
     @State private var menu = false
     @State private var expanded: String?
     @State private var showAccount = false
@@ -65,6 +70,12 @@ struct ContentView: View {
                 header
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: style.preferences.compact ? 6 : 12) {
+                        if !api.isConnected, api.hasAccount, let message = api.lastError {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(message).font(.footnote)
+                                Button("Vérifier la connexion") { showAccount = true }
+                            }.padding(12).modifier(ClassicSurface())
+                        }
                         if let error {
                             HStack {
                                 Text(error).font(.footnote)
@@ -87,6 +98,7 @@ struct ContentView: View {
                     .padding(.horizontal, 8).padding(.vertical, 10)
                     .frame(maxWidth: .infinity)
                 }
+                .id(scrollID)
                 .refreshable { await load(force: true) }
                 if page == .grades, let period {
                     averageFooter(period)
@@ -94,12 +106,13 @@ struct ContentView: View {
             }
             .foregroundStyle(style.ink)
             if menu {
-                Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { closeMenu() }
-                drawer
+                Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { closeMenu() }.transition(.opacity)
+                drawer.transition(.move(edge: .trailing))
             }
         }
         .environmentObject(style)
         .environmentObject(library)
+        .environmentObject(previews)
         .tint(style.accent)
         .sheet(isPresented: $showAccount, onDismiss: { Task { await api.checkStatus() } }) {
             AccountConnectionView().environmentObject(api)
@@ -110,17 +123,30 @@ struct ContentView: View {
                 page = .homework
             })
         }
+        .sheet(item: $homeGrade) { grade in
+            ClassicGradeDetail(grade: grade, scope: api.cacheIdentifier ?? "local")
+                .environmentObject(previews)
+        }
         .onOpenURL { url in
             guard url.scheme == "pronoteplus" else { return }
-            if url.host == "homework" { page = .homework; menu = false }
-            if url.host == "schedule" { page = .timetable; menu = false }
+            if url.host == "homework" { go(.homework) }
+            if url.host == "schedule" { go(.timetable) }
         }
         .onChange(of: api.cacheIdentifier) { _, id in restore(id) }
         .onAppear { restore(api.cacheIdentifier) }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { library.reloadFromDisk() }
+            if phase == .active { library.reloadFromDisk(); ENTHomeworkSync.shared.refresh() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .entHomeworkUpdated)) { _ in
+            library.reloadFromDisk()
         }
         .task(id: loadKey) { await load() }
+        .task(id: api.isConnected) {
+            guard api.isConnected, !api.useServer,
+                  let response: ProfilePhotoResponse = try? await api.fetch("/profile/photo"),
+                  !Task.isCancelled else { return }
+            if let data = Data(base64Encoded: response.photo) { profilePhoto = UIImage(data: data) }
+        }
     }
 
     private var needsPronote: Bool {
@@ -132,7 +158,11 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 ZStack {
                     Circle().fill(.white.opacity(0.22))
-                    Image(systemName: "person.fill").foregroundStyle(.white.opacity(0.85))
+                    if let profilePhoto {
+                        Image(uiImage: profilePhoto).resizable().scaledToFill().clipShape(Circle())
+                    } else {
+                        Image(systemName: "person.fill").foregroundStyle(.white.opacity(0.85))
+                    }
                 }.frame(width: 48, height: 48)
                 Text(api.studentName.isEmpty ? (snapshot.dashboard?.studentName ?? "Pronote+") : api.studentName)
                     .font(.subheadline).lineLimit(1)
@@ -148,10 +178,12 @@ struct ContentView: View {
         .frame(height: 88)
         .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: style.radius, bottomTrailingRadius: style.radius))
     }
-    private func openMenu() { withAnimation(style.preferences.animations ? .easeInOut(duration: 0.18) : nil) { menu = true } }
-    private func closeMenu() { withAnimation(style.preferences.animations ? .easeInOut(duration: 0.18) : nil) { menu = false } }
+    private func openMenu() { withAnimation(style.preferences.animations ? .easeInOut(duration: 0.22) : nil) { menu = true } }
+    private func closeMenu() { withAnimation(style.preferences.animations ? .easeInOut(duration: 0.22) : nil) { menu = false } }
     private func go(_ destination: SchoolPage) {
         page = destination
+        scrollID = UUID()
+        if destination == .home { homeDay = .now }
         error = nil
         closeMenu()
         if destination == .messages { ent = .messages }
@@ -169,9 +201,7 @@ struct ContentView: View {
                         ForEach(SchoolPage.groups) { group in
                             VStack(alignment: .leading, spacing: 0) {
                                 Button {
-                                    withAnimation(style.preferences.animations ? .easeInOut(duration: 0.15) : nil) {
-                                        expanded = expanded == group.title ? nil : group.title
-                                    }
+                                    expanded = expanded == group.title ? nil : group.title
                                 } label: {
                                     HStack {
                                         Text(group.title).fontWeight(.semibold)
@@ -239,8 +269,13 @@ struct ContentView: View {
             ClassicSection(title: "Dernières notes", action: { go(.grades) }) {
                 if let p = period, !p.grades.isEmpty {
                     ForEach(Array(p.grades.sorted { $0.date > $1.date }.prefix(3))) { g in
-                        HStack { Text(g.subject); Spacer(); Text(g.grade + "/" + g.outOf).fontWeight(.semibold) }
-                            .padding(8)
+                        Button { homeGrade = g } label: {
+                            HStack {
+                                Text(g.subject); Spacer()
+                                Text(previews.display(g, scope: api.cacheIdentifier ?? "local")).fontWeight(.semibold)
+                                if previews.value(g, scope: api.cacheIdentifier ?? "local") != nil { Image(systemName: "eye") }
+                            }.padding(8)
+                        }.buttonStyle(.plain)
                     }
                 } else { empty("Aucune nouvelle note") }
             }
@@ -343,6 +378,7 @@ struct ContentView: View {
     private func restore(_ id: String?) {
         guard id != activeCache else { return }
         activeCache = id
+        profilePhoto = nil
         snapshot = id.flatMap { ClassicDiskCache.read($0) } ?? ClassicSnapshot()
         selectedPeriod = ""; lastFetch = [:]; reports = [:]; carnets = [:]; error = nil
         if id == nil { library.clear() }
@@ -431,4 +467,8 @@ struct ContentView: View {
 
 struct HomeworkResponse: Codable {
     let homework: [HomeworkItem]
+}
+
+private struct ProfilePhotoResponse: Codable {
+    let photo: String
 }

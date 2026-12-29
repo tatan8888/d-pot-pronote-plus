@@ -126,7 +126,11 @@ struct PronotePlusApp: App {
                         RefreshCoordinator.schedule()
                     }
                     guard scenePhase == .active else { return }
+                    if api.hasAccount && !api.isConnected {
+                        await api.checkStatus()
+                    }
                     while !Task.isCancelled {
+                        ENTHomeworkSync.shared.refresh()
                         await RefreshCoordinator.check()
                         await RefreshCoordinator.refreshHomework()
                         try? await Task.sleep(nanoseconds: 300_000_000_000)

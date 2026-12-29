@@ -203,6 +203,20 @@ final class PronoteWire {
         return content
     }
 
+    func profilePhoto() async throws -> Data? {
+        guard resource["avecPhoto"] as? Bool == true, let root, let sessionID = attributes["h"],
+              let id = resource["N"] as? String else { return nil }
+        let payload = try JSONSerialization.data(withJSONObject: ["N": id, "Actif": true])
+        let padding = 16 - payload.count % 16
+        let padded = payload + Data(repeating: UInt8(padding), count: padding)
+        let encrypted = try WireCrypto.aes(padded, key: key, iv: iv, encrypt: true)
+        var url = URLComponents(url: root.appendingPathComponent("FichiersExternes")
+            .appendingPathComponent(WireCrypto.hex(encrypted)).appendingPathComponent("photo.jpg"), resolvingAgainstBaseURL: false)!
+        url.queryItems = [URLQueryItem(name: "Session", value: sessionID)]
+        guard let address = url.url else { return nil }
+        return try await request(address)
+    }
+
     func authenticate(username inputUser: String, password inputPassword: String, uuid: String,
                       mobile: Bool, registering: Bool, ent: Bool = false, accountPIN: String? = nil) async throws {
         guard let space = attributes["a"].flatMap(Int.init) else { throw PronoteFailure("Espace Pronote inconnu.") }

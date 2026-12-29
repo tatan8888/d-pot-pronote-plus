@@ -79,6 +79,20 @@ final class HomeworkLibrary: ObservableObject {
                                    instructions: draft.instructions, dueDate: draft.dueDate, source: "ENT", done: false))
         persist()
     }
+    func mergeENT(_ received: [ENTSyncedHomework]) {
+        for item in received {
+            guard let date = item.dueDate else { continue }
+            if !items.contains(where: { $0.id == item.id }) {
+                items.append(LocalHomework(id: item.id, subject: item.subject, instructions: item.instructions,
+                                           dueDate: date, source: "ENT", done: SharedHomework.isDone(item.id)))
+            }
+        }
+        persist()
+    }
+    func removeSyncedENT() {
+        items.removeAll { $0.id.hasPrefix("ent-sync:") }
+        persist()
+    }
     func toggle(_ id: String) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         items[index].done.toggle()
