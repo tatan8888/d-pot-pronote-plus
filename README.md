@@ -27,14 +27,14 @@ python -c 'import secrets; print(secrets.token_urlsafe(32))'
 Modifier `.env` pour mettre la valeur aléatoire dans `API_TOKEN`. Garder cette valeur privée. Si une dépendance exige une compilation, installer les outils demandés par Termux ou utiliser une version Python compatible.
 
 ```bash
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+uvicorn app.main:app --host 0.0.0.0 --port 8765
 ```
 
 Ne pas exposer ce port sur Internet. Installer Tailscale sur les deux appareils avec le même réseau privé et vérifier que l’iPhone peut joindre l’adresse Tailscale du Redmi. Le serveur doit rester en fonctionnement. Android peut suspendre Termux en arrière-plan.
 
 ## Connecter l’application
 
-Dans les réglages de Pronote+, saisir l’URL `http://ADRESSE_TAILSCALE_DU_REDMi:8000` et le même `API_TOKEN`. Tester le serveur. Dans Pronote, générer un QR de connexion et son PIN. Scanner le QR depuis un autre écran ou sélectionner une capture dans Photos, puis saisir le PIN. Les données de connexion Pronote sont conservées sur le serveur dans `data/credentials.json`. Ne pas partager ce fichier ni le publier.
+Dans les réglages de Pronote+, saisir l’URL `http://ADRESSE_TAILSCALE_DU_REDMi:8765` et le même `API_TOKEN`. Tester le serveur. Dans Pronote, générer un QR de connexion et son PIN. Scanner le QR depuis un autre écran ou sélectionner une capture dans Photos, puis saisir le PIN. Les données de connexion Pronote sont conservées sur le serveur dans `data/credentials.json`. Ne pas partager ce fichier ni le publier.
 
 ## Alertes
 

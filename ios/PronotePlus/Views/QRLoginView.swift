@@ -11,6 +11,8 @@ struct QRLoginView: View {
     @State private var pin: String = ""
     @State private var showScanner = false
     @State private var statusMessage: String?
+    @State private var serverMessage: String?
+    @State private var testingServer = false
     @State private var isSubmitting = false
     @State private var selectedPhoto: PhotosPickerItem?
 
@@ -18,7 +20,7 @@ struct QRLoginView: View {
         NavigationStack {
             Form {
                 Section("Serveur Android (Tailscale)") {
-                    TextField("URL du serveur (ex: http://100.x.x.x:8000)", text: $api.serverURL)
+                    TextField("URL du serveur Android", text: $api.serverURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -27,11 +29,23 @@ struct QRLoginView: View {
                         .autocorrectionDisabled()
                     Button("Tester la connexion au serveur") {
                         Task {
+                            testingServer = true
+                            defer { testingServer = false }
                             await api.checkStatus()
-                            statusMessage = api.isConnected
+                            serverMessage = api.isConnected
                                 ? "Compte Pronote connecté."
                                 : (api.lastError ?? "Serveur accessible. Connectez votre compte Pronote.")
                         }
+                    }
+                    .disabled(testingServer)
+                    Text("Exemple d’adresse : http://100.64.1.2:8765")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("La clé est la valeur API_TOKEN du fichier .env dans Termux.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if let serverMessage {
+                        Text(serverMessage).font(.footnote)
                     }
                 }
 
@@ -56,6 +70,11 @@ struct QRLoginView: View {
                     SecureField("Code PIN à 4 chiffres", text: $pin)
                         .keyboardType(.numberPad)
 
+                    if !api.hasServerConfiguration {
+                        Text("Configure et teste d’abord le serveur Android ci-dessus.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     Button {
                         Task { await submit() }
                     } label: {
@@ -65,7 +84,7 @@ struct QRLoginView: View {
                             Text("Connecter Pronote")
                         }
                     }
-                    .disabled(qrJSON.isEmpty || pin.count < 4 || isSubmitting)
+                    .disabled(!api.hasServerConfiguration || qrJSON.isEmpty || pin.count != 4 || isSubmitting)
                 }
 
                 if let statusMessage {

@@ -11,7 +11,7 @@ fi
 
 while true; do
   echo "[Pronote+] Starting API server..."
-  uvicorn app.main:app --host 0.0.0.0 --port 8000
+  uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8765}"
   echo "[Pronote+] Server exited with code $?. Restarting in 5s..."
   sleep 5
 done

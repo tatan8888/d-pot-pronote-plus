@@ -2,6 +2,11 @@ import Foundation
 import Security
 import SwiftUI
 
+private struct ConnectionError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 private enum TokenStore {
     static let service = "PronotePlus.API"
     static let account = "server-token"
@@ -63,22 +68,34 @@ final class APIClient: ObservableObject {
     @Published var studentName: String = ""
     @Published var lastError: String?
 
+    var hasServerConfiguration: Bool {
+        !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private func makeRequest(path: String, method: String = "GET", body: Data? = nil) throws -> URLRequest {
+        guard hasServerConfiguration else {
+            throw ConnectionError(message: "Renseignez l’adresse du serveur Android et sa clé API.")
+        }
         let base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let origin = URL(string: base), let host = origin.host,
               origin.user == nil, origin.password == nil, origin.query == nil,
-              origin.fragment == nil else { throw URLError(.badURL) }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        let tailnet = parts.count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
+              origin.fragment == nil else {
+            throw ConnectionError(message: "Adresse invalide. Saisissez une URL complète, par exemple http://100.64.1.2:8765.")
+        }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
+        let tailnet = parts.count == 4 && parts.allSatisfy { (0...255).contains($0) } &&
+            host.split(separator: ".", omittingEmptySubsequences: false).count == 4 &&
+            parts[0] == 100 && (64...127).contains(parts[1])
         guard origin.scheme?.lowercased() == "https" ||
                 (origin.scheme?.lowercased() == "http" && (tailnet || host == "localhost" || host == "127.0.0.1")),
               let url = URL(string: "\(base)\(path)") else {
-            throw URLError(.badURL)
+            throw ConnectionError(message: "Utilisez l’adresse HTTPS du serveur ou son adresse IP Tailscale avec http://.")
         }
         var req = URLRequest(url: url)
         req.timeoutInterval = 25
         req.httpMethod = method
-        req.setValue("Bearer \(apiToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(apiToken.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         if let body {
             req.httpBody = body
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -89,8 +106,15 @@ final class APIClient: ObservableObject {
     func fetch<T: Decodable>(_ path: String) async throws -> T {
         let req = try makeRequest(path: path)
         let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if http.statusCode == 401 {
+            throw ConnectionError(message: "Clé API refusée. Vérifiez la valeur API_TOKEN du serveur.")
+        }
+        if http.statusCode == 404 {
+            throw ConnectionError(message: "Ce serveur ne répond pas comme Pronote+. Vérifiez l’adresse et le port.")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw ConnectionError(message: "Le serveur a répondu avec le code \(http.statusCode).")
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -103,7 +127,11 @@ final class APIClient: ObservableObject {
             lastError = status.error
         } catch {
             isConnected = false
-            lastError = error.localizedDescription
+            if let urlError = error as? URLError, urlError.code != .badURL {
+                lastError = "Serveur inaccessible. Vérifiez que Tailscale est connecté et que le serveur Termux fonctionne."
+            } else {
+                lastError = error.localizedDescription
+            }
         }
     }
 
@@ -117,8 +145,10 @@ final class APIClient: ObservableObject {
         let req = try makeRequest(path: "/auth/qr", method: "POST", body: body)
         let (data, response) = try await URLSession.shared.data(for: req)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let msg = String(data: data, encoding: .utf8) ?? "Erreur de connexion"
-            throw NSError(domain: "PronotePlus", code: 2, userInfo: [NSLocalizedDescriptionKey: msg])
+            if http.statusCode == 401 {
+                throw ConnectionError(message: "Clé API refusée. Vérifiez API_TOKEN dans Termux.")
+            }
+            throw ConnectionError(message: "Connexion refusée par le serveur. Vérifiez le QR et son PIN, puis réessayez avec un nouveau QR.")
         }
         await checkStatus()
     }
