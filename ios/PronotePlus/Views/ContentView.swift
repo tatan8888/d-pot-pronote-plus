@@ -28,7 +28,9 @@ private enum SchoolPage: String, CaseIterable {
 
 struct ContentView: View {
     @EnvironmentObject private var api: APIClient
+    @ObservedObject private var network = NetworkAvailability.shared
     @StateObject private var style = ClassicStyle()
+    @StateObject private var study = StudyPreferences()
     @StateObject private var library = HomeworkLibrary()
     @StateObject private var previews = GradePreviewStore()
     @ObservedObject private var live = ScheduleLiveController.shared
@@ -44,6 +46,11 @@ struct ContentView: View {
     @State private var snapshot = ClassicSnapshot()
     @State private var selectedPeriod = ""
     @State private var homeDay = Date()
+    @State private var homeFollowsNextClass = true
+    @State private var nextClassDay: Date?
+    @State private var networkNotice: String?
+    @State private var previousNetwork: Bool?
+    @State private var noticeTask: Task<Void, Never>?
     @State private var timetableDay = Date()
     @State private var lastFetch: [String: Date] = [:]
     @State private var error: String?
@@ -58,7 +65,9 @@ struct ContentView: View {
             ?? grades.periods.first { $0.name == grades.currentPeriod }
     }
     private var loadKey: String {
-        let day = page == .home ? ClassicDates.key(homeDay) : page == .timetable ? ClassicDates.key(timetableDay) : ""
+        let day = page == .home
+            ? (homeFollowsNextClass ? "next-" + ClassicDates.key(.now) : ClassicDates.key(homeDay))
+            : page == .timetable ? ClassicDates.key(timetableDay) : ""
         let selection = [SchoolPage.grades, .report, .bulletin, .classBulletin, .skills, .carnet].contains(page) ? selectedPeriod : ""
         return "\(page.rawValue)|\(day)|\(selection)|\(api.isConnected)"
     }
@@ -70,7 +79,7 @@ struct ContentView: View {
                 header
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: page == .home ? 0 : (style.preferences.compact ? 6 : 12)) {
-                        if !api.isConnected, api.hasAccount, let message = api.lastError {
+                        if network.isOnline, !api.isConnected, api.hasAccount, let message = api.lastError {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(message).font(.footnote)
                                 Button("Vérifier la connexion") { showAccount = true }
@@ -83,7 +92,7 @@ struct ContentView: View {
                                 Button { self.error = nil } label: { Image(systemName: "xmark") }
                             }.padding(12).modifier(ClassicSurface())
                         }
-                        if needsPronote && !api.isConnected && snapshot.dashboard == nil {
+                        if needsPronote && !api.isConnected && !api.hasCachedData && snapshot.dashboard == nil {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text("Connecter Pronote").font(.title2.bold())
                                 Text("Ajoute ton compte pour afficher tes notes et ton emploi du temps.")
@@ -107,15 +116,44 @@ struct ContentView: View {
             }
             .font(style.font(style.fontSize))
             .foregroundStyle(style.ink)
-            if menu {
-                Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { closeMenu() }.transition(.opacity)
-                drawer.transition(.move(edge: .trailing))
+            GeometryReader { geometry in
+                ZStack(alignment: .trailing) {
+                    Color.black.opacity(menu ? 0.45 : 0)
+                        .ignoresSafeArea()
+                        .onTapGesture { closeMenu() }
+                    drawer.offset(x: menu ? 0 : geometry.size.width)
+                }
             }
+            .allowsHitTesting(menu)
+            .accessibilityHidden(!menu)
         }
         .environmentObject(style)
+        .environmentObject(study)
         .environmentObject(library)
         .environmentObject(previews)
         .tint(style.accent)
+        .overlay(alignment: .top) {
+            if let networkNotice {
+                HStack(spacing: 7) {
+                    Image(systemName: network.isOnline ? "wifi" : "wifi.slash")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(networkNotice).font(.system(size: 13, weight: .semibold))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .foregroundStyle(.white)
+                .background(.regularMaterial, in: Capsule())
+                .background(Color.black.opacity(0.65), in: Capsule())
+                .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
+                .padding(.top, 4)
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .combine)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .onAppear { handleNetworkStatus() }
+        .onChange(of: network.hasStatus) { _, _ in handleNetworkStatus() }
+        .onChange(of: network.isOnline) { _, _ in handleNetworkStatus() }
         .sheet(isPresented: $showAccount, onDismiss: { Task { await api.checkStatus() } }) {
             AccountConnectionView().environmentObject(api)
         }
@@ -138,17 +176,55 @@ struct ContentView: View {
         .onChange(of: api.cacheIdentifier) { _, id in restore(id) }
         .onAppear { restore(api.cacheIdentifier) }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { library.reloadFromDisk(); ENTHomeworkSync.shared.refresh() }
+            if phase == .active {
+                library.reloadFromDisk()
+                ENTHomeworkSync.shared.refresh()
+                if study.options.calendar { Task { await StudyCalendarExporter.shared.refresh(api: api) } }
+                if page == .home && homeFollowsNextClass {
+                    let remaining = (snapshot.schedules[ClassicDates.key(homeDay)] ?? []).contains {
+                        isUpcomingClass($0)
+                    }
+                    if !remaining {
+                        homeDay = .now
+                        lastFetch.removeValue(forKey: loadKey)
+                        Task { await load(force: true) }
+                    }
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .entHomeworkUpdated)) { _ in
             library.reloadFromDisk()
         }
-        .task(id: loadKey) { await load() }
-        .task(id: api.isConnected) {
-            guard api.isConnected, !api.useServer,
+        .task(id: loadKey + "|" + String(network.isOnline)) { await load() }
+        .task(id: String(study.options.calendar) + "|" + String(network.isOnline) + "|" + String(api.isConnected) + "|" + (api.cacheIdentifier ?? "")) {
+            if study.options.calendar { await StudyCalendarExporter.shared.refresh(api: api) }
+        }
+        .task(id: String(api.isConnected) + "|" + (api.cacheIdentifier ?? "") + "|" + String(network.isOnline)) {
+            guard (api.isConnected || api.hasCachedData), !api.useServer,
                   let response: ProfilePhotoResponse = try? await api.fetch("/profile/photo"),
                   !Task.isCancelled else { return }
             if let data = Data(base64Encoded: response.photo) { profilePhoto = UIImage(data: data) }
+        }
+    }
+
+    private func dismissNotice() {
+        noticeTask?.cancel()
+        withAnimation { networkNotice = nil }
+    }
+    private func handleNetworkStatus() {
+        guard network.hasStatus, previousNetwork != network.isOnline else { return }
+        let previous = previousNetwork
+        previousNetwork = network.isOnline
+        guard !network.isOnline || previous == false else { return }
+        noticeTask?.cancel()
+        withAnimation {
+            networkNotice = network.isOnline ? "Connexion rétablie" : "Mode hors ligne"
+        }
+        if network.isOnline { lastFetch.removeAll() }
+        noticeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            dismissNotice()
         }
     }
 
@@ -184,6 +260,10 @@ struct ContentView: View {
                         .frame(width: 22, height: 22).frame(width: 42, height: 44)
                 }
                     .accessibilityLabel("Menu")
+                if network.hasStatus && !network.isOnline {
+                    Image(systemName: "wifi.slash").font(.caption)
+                        .accessibilityLabel("Mode hors ligne")
+                }
             }
             .padding(.horizontal, 16).padding(.top, 18)
             Text(api.studentName.isEmpty ? (snapshot.dashboard?.studentName ?? "Pronote+") : api.studentName)
@@ -202,7 +282,17 @@ struct ContentView: View {
     private func go(_ destination: SchoolPage) {
         page = destination
         scrollID = UUID()
-        if destination == .home { homeDay = .now }
+        if destination == .home {
+            homeFollowsNextClass = true
+            if let nextClassDay,
+               (snapshot.schedules[ClassicDates.key(nextClassDay)] ?? []).contains(where: isUpcomingClass) {
+                homeDay = nextClassDay
+            } else {
+                if nextClassDay != nil { lastFetch.removeValue(forKey: loadKey) }
+                nextClassDay = nil
+                homeDay = .now
+            }
+        }
         error = nil
         closeMenu()
         if destination == .messages { ent = .messages }
@@ -241,7 +331,8 @@ struct ContentView: View {
                 .frame(width: max(180, geo.size.width - 92))
                 .background(style.surface)
                 VStack(spacing: 16) {
-                    Button { closeMenu() } label: { Image(systemName: "line.3.horizontal") }
+                    Button { closeMenu() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Fermer le menu")
                     Divider()
                     Button { go(.settings) } label: { Image(systemName: "slider.horizontal.3") }
                         .accessibilityLabel("Réglages")
@@ -266,41 +357,11 @@ struct ContentView: View {
     @ViewBuilder private var content: some View {
         switch page {
         case .home:
-            ClassicHomeIntro(openENT: { ent = .home })
-            ClassicSection(title: "Travail à faire pour les prochains jours", action: { go(.homework) }) {
-                let upcoming = library.items.filter { !$0.done && $0.dueDate >= Calendar.current.startOfDay(for: .now) }
-                if upcoming.isEmpty { empty("Aucun travail à faire à venir") }
-                ForEach(Array(upcoming.prefix(3))) { item in
-                    HStack {
-                        SubjectStripe(subject: item.subject).frame(height: 34)
-                        VStack(alignment: .leading) {
-                            Text(item.subject).font(.headline)
-                            Text(ClassicDates.day(item.dueDate)).font(.caption).foregroundStyle(style.muted)
-                        }
-                        Spacer()
-                    }.padding(.vertical, 6)
-                }
+            if study.options.nextClass || study.options.simulator || study.options.planner || study.options.vacation || study.options.goals == true {
+                StudyToolsHome(lessons: snapshot.schedules.values.flatMap { $0 }, period: period,
+                               scope: api.cacheIdentifier ?? "local")
             }
-            ClassicSection(title: "Emploi du temps", action: { timetableDay = homeDay; go(.timetable) }) {
-                PeriodSelector(title: ClassicDates.day(homeDay), previous: { homeDay = ClassicDates.adding(-1, to: homeDay) },
-                               next: { homeDay = ClassicDates.adding(1, to: homeDay) })
-                    .frame(maxWidth: 250).frame(maxWidth: .infinity)
-                ClassicTimetable(day: $homeDay, lessons: snapshot.schedules[ClassicDates.key(homeDay)] ?? [], showDay: false)
-            }
-            ClassicSection(title: "Dernières notes", action: { go(.grades) }) {
-                if let p = period, !p.grades.isEmpty {
-                    ForEach(Array(p.grades.sorted { $0.date > $1.date }.prefix(3))) { g in
-                        Button { homeGrade = g } label: {
-                            HStack {
-                                Text(g.subject); Spacer()
-                                Text(previews.display(g, scope: api.cacheIdentifier ?? "local")).fontWeight(.semibold)
-                            }.padding(8)
-                        }.buttonStyle(.plain)
-                    }
-                } else { empty("Aucune nouvelle note") }
-            }
-            ClassicSection(title: "Carnet de correspondance", action: { go(.carnet) }) { empty("Aucun événement chargé") }
-            ClassicSection(title: "Agenda", action: { go(.agenda) }) { empty("Ouvre l’agenda pour consulter les événements disponibles.") }
+            ForEach(study.sections) { section in homeSection(section) }
             if let dashboard = snapshot.dashboard {
                 Button {
                     if live.active { Task { await live.stop() } } else { live.start(dashboard.nextLessons) }
@@ -311,7 +372,8 @@ struct ContentView: View {
                 if let message = live.error { Text(message).font(.footnote) }
             }
         case .timetable:
-            ClassicTimetable(day: $timetableDay, lessons: snapshot.schedules[ClassicDates.key(timetableDay)] ?? [])
+            ClassicTimetable(day: $timetableDay, lessons: snapshot.schedules[ClassicDates.key(timetableDay)] ?? [],
+                             isAvailable: network.isOnline || snapshot.schedules[ClassicDates.key(timetableDay)] != nil)
         case .grades:
             if let grades = snapshot.grades {
                 ClassicGrades(data: grades, selectedID: $selectedPeriod)
@@ -375,6 +437,60 @@ struct ContentView: View {
             empty("Les forums pédagogiques ne sont pas disponibles avec cette connexion.")
         }
     }
+
+    @ViewBuilder private func homeSection(_ section: StudyHomeSection) -> some View {
+        switch section {
+        case .intro:
+            ClassicHomeIntro(openENT: { ent = .home })
+        case .homework:
+            ClassicSection(title: "Travail à faire pour les prochains jours", action: { go(.homework) }) {
+                let upcoming = library.items.filter { !$0.done && $0.dueDate >= Calendar.current.startOfDay(for: .now) }
+                if upcoming.isEmpty { empty("Aucun travail à faire à venir") }
+                ForEach(Array(upcoming.prefix(3))) { item in
+                    HStack(alignment: .top) {
+                        SubjectStripe(subject: item.subject).frame(height: 34)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.subject).font(.headline).fixedSize(horizontal: false, vertical: true)
+                            Text(ClassicDates.day(item.dueDate)).font(.caption).foregroundStyle(style.muted)
+                            if !item.instructions.isEmpty {
+                                Text(item.instructions).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer()
+                    }.padding(.vertical, 6)
+                }
+            }
+        case .timetable:
+            ClassicSection(title: "Emploi du temps", action: { timetableDay = homeDay; go(.timetable) }) {
+                PeriodSelector(title: ClassicDates.day(homeDay), previous: {
+                    homeFollowsNextClass = false
+                    homeDay = ClassicDates.adding(-1, to: homeDay)
+                }, next: {
+                    homeFollowsNextClass = false
+                    homeDay = ClassicDates.adding(1, to: homeDay)
+                }).frame(maxWidth: 250).frame(maxWidth: .infinity)
+                ClassicTimetable(day: $homeDay, lessons: snapshot.schedules[ClassicDates.key(homeDay)] ?? [],
+                                 showDay: false, isAvailable: network.isOnline || snapshot.schedules[ClassicDates.key(homeDay)] != nil)
+            }
+        case .grades:
+            ClassicSection(title: "Dernières notes", action: { go(.grades) }) {
+                if let p = period, !p.grades.isEmpty {
+                    ForEach(Array(p.grades.sorted { $0.date > $1.date }.prefix(3))) { g in
+                        Button { homeGrade = g } label: {
+                            HStack {
+                                Text(g.subject); Spacer()
+                                Text(previews.display(g, scope: api.cacheIdentifier ?? "local")).fontWeight(.semibold)
+                            }.padding(8)
+                        }.buttonStyle(.plain)
+                    }
+                } else { empty("Aucune nouvelle note") }
+            }
+        case .carnet:
+            ClassicSection(title: "Carnet de correspondance", action: { go(.carnet) }) { empty("Aucun événement chargé") }
+        case .agenda:
+            ClassicSection(title: "Agenda", action: { go(.agenda) }) { empty("Ouvre l’agenda pour consulter les événements disponibles.") }
+        }
+    }
     private func empty(_ text: String) -> some View {
         Text(text).font(.system(size: style.fontSize)).foregroundStyle(style.muted)
             .frame(maxWidth: .infinity).padding(16)
@@ -409,8 +525,56 @@ struct ContentView: View {
     private func fresh(_ key: String, force: Bool) -> Bool {
         !force && (lastFetch[key].map { Date().timeIntervalSince($0) < 180 } ?? false)
     }
+    private func isUpcomingClass(_ lesson: LessonItem) -> Bool {
+        let subject = lesson.subject.uppercased()
+        return !lesson.cancelled && lesson.end > isoNow &&
+            !subject.contains("REPAS") && !subject.contains("DÉJEUNER") &&
+            !subject.contains("DEJEUNER") && subject != "PAS DE COURS"
+    }
+    private func storeSchedule(_ lessons: [LessonItem], from day: Date) {
+        snapshot.schedules[ClassicDates.key(day)] = []
+        for (key, rows) in Dictionary(grouping: lessons, by: { String($0.start.prefix(10)) }) {
+            snapshot.schedules[key] = rows
+        }
+        if study.options.calendar && network.isOnline { StudyCalendarExporter.shared.sync(lessons) }
+    }
+    private func mergeGrades(_ response: GradesResponse) {
+        let old = snapshot.grades
+        let merged = response.periods.map { period -> PeriodItem in
+            if period.grades.isEmpty, period.averages.isEmpty, period.overallAverage.isEmpty,
+               let saved = old?.periods.first(where: { $0.id == period.id }) { return saved }
+            return period
+        }
+        snapshot.grades = GradesResponse(currentPeriod: response.currentPeriod, periods: merged)
+    }
+    private func findNextClass(after first: [LessonItem], starting day: Date) async {
+        var lessons = first
+        // Look ahead during holidays, in bounded batches. Stop on network errors.
+        for offset in [7, 28, 49] {
+            if let next = lessons.filter(isUpcomingClass).min(by: { $0.start < $1.start }),
+               let date = ClassicDates.parse(next.start) {
+                guard !Task.isCancelled, page == .home, homeFollowsNextClass else { return }
+                nextClassDay = date
+                homeDay = date
+                return
+            }
+            guard !Task.isCancelled, page == .home, homeFollowsNextClass else { return }
+            let start = ClassicDates.adding(offset, to: day)
+            guard let response: TimetableResponse = try? await api.fetch(
+                "/timetable?days=21&date=" + ClassicDates.key(start)
+            ), !Task.isCancelled else { return }
+            storeSchedule(response.lessons, from: start)
+            lessons = response.lessons
+        }
+        if let next = lessons.filter(isUpcomingClass).min(by: { $0.start < $1.start }),
+           let date = ClassicDates.parse(next.start),
+           page == .home, homeFollowsNextClass, !Task.isCancelled {
+            nextClassDay = date
+            homeDay = date
+        }
+    }
     private func load(force: Bool = false) async {
-        guard api.isConnected else { return }
+        guard api.isConnected || api.hasCachedData else { return }
         let target = page
         let key = loadKey
         guard !fresh(key, force: force), !loadingKeys.contains(key) else { return }
@@ -419,46 +583,54 @@ struct ContentView: View {
         do {
             switch target {
             case .home:
-                let dayKey = ClassicDates.key(homeDay)
+                let automatic = homeFollowsNextClass
+                let startDay: Date = automatic ? .now : homeDay
+                let dayKey = ClassicDates.key(startDay)
+                var initialLessons: [LessonItem]?
                 if let schedule: TimetableResponse = try? await api.fetch("/timetable?days=7&date=" + dayKey), !Task.isCancelled {
-                    snapshot.schedules[dayKey] = []
-                    for (day, rows) in Dictionary(grouping: schedule.lessons, by: { String($0.start.prefix(10)) }) {
-                        snapshot.schedules[day] = rows
-                    }
-                    if Calendar.current.isDateInToday(homeDay) {
+                    storeSchedule(schedule.lessons, from: startDay)
+                    initialLessons = schedule.lessons
+                    if Calendar.current.isDateInToday(startDay) {
                         SharedSchedule.save(schedule.lessons)
                         await live.update(schedule.lessons)
                     }
                 }
                 if let grades: GradesResponse = try? await api.fetch("/grades"), !Task.isCancelled {
-                    snapshot.grades = grades
+                    mergeGrades(grades)
                 }
                 if let homework: HomeworkResponse = try? await api.fetch("/homework"), !Task.isCancelled {
                     library.mergePronote(homework.homework)
                     snapshot.dashboard = DashboardResponse(
-                        studentName: api.studentName,
+                        studentName: api.studentName.isEmpty ? (snapshot.dashboard?.studentName ?? "") : api.studentName,
                         overallAverage: period?.overallAverage ?? "",
                         nextLessons: snapshot.schedules.values.flatMap { $0 }
                             .filter { $0.end > isoNow }.sorted { $0.start < $1.start }.prefix(5).map { $0 },
                         upcomingHomework: Array(homework.homework.prefix(5)), unreadNotifications: 0
                     )
                 }
+                if automatic, let initialLessons, network.isOnline, !Task.isCancelled {
+                    await findNextClass(after: initialLessons, starting: startDay)
+                } else if automatic {
+                    let upcoming = snapshot.schedules.values.flatMap { $0 }.filter(isUpcomingClass)
+                        .min { $0.start < $1.start }
+                    if let upcoming, let day = ClassicDates.parse(upcoming.start) { homeDay = day }
+                }
             case .timetable:
                 let dayKey = ClassicDates.key(timetableDay)
+                if !network.isOnline && snapshot.schedules[dayKey] != nil { return }
                 let response: TimetableResponse = try await api.fetch("/timetable?days=1&date=" + dayKey)
                 guard !Task.isCancelled else { return }
                 snapshot.schedules[dayKey] = response.lessons.filter { String($0.start.prefix(10)) == dayKey }
             case .grades, .report, .bulletin, .classBulletin, .skills, .carnet:
                 let suffix = selectedPeriod.isEmpty ? "" : "?period=" + (selectedPeriod.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")
-                let response: GradesResponse = try await api.fetch("/grades" + suffix)
-                guard !Task.isCancelled else { return }
-                let old = snapshot.grades
-                let merged = response.periods.map { p -> PeriodItem in
-                    if p.grades.isEmpty, p.averages.isEmpty, p.overallAverage.isEmpty,
-                       let saved = old?.periods.first(where: { $0.id == p.id }) { return saved }
-                    return p
+                let response: GradesResponse
+                if !network.isOnline, let saved = snapshot.grades {
+                    response = saved
+                } else {
+                    response = try await api.fetch("/grades" + suffix)
                 }
-                snapshot.grades = GradesResponse(currentPeriod: response.currentPeriod, periods: merged)
+                guard !Task.isCancelled else { return }
+                mergeGrades(response)
                 if page == target, target == .report || target == .bulletin || target == .skills || target == .carnet {
                     let id = selectedPeriod.isEmpty
                         ? (response.periods.first { $0.name == response.currentPeriod }?.id ?? "") : selectedPeriod
@@ -482,7 +654,7 @@ struct ContentView: View {
             lastFetch[key] = .now
             save()
         } catch {
-            if !Task.isCancelled && target == page {
+            if !Task.isCancelled && target == page && network.isOnline {
                 self.error = "Actualisation indisponible. Les données déjà chargées restent affichées."
                 save()
             }

@@ -83,8 +83,17 @@ final class HomeworkLibrary: ObservableObject {
         for item in received {
             guard let date = item.dueDate else { continue }
             if !items.contains(where: { $0.id == item.id }) {
+                // Older imports may contain only the first line of the instructions.
+                let previous = items.firstIndex {
+                    $0.id.hasPrefix("ent-sync:") && $0.subject == item.subject &&
+                    $0.dueDate == date && !$0.instructions.isEmpty &&
+                    item.instructions.hasPrefix($0.instructions + "\n")
+                }
+                let done = previous.map { items[$0].done } ?? SharedHomework.isDone(item.id)
+                if let previous { items.remove(at: previous) }
+                SharedHomework.setDone(done, id: item.id)
                 items.append(LocalHomework(id: item.id, subject: item.subject, instructions: item.instructions,
-                                           dueDate: date, source: "ENT", done: SharedHomework.isDone(item.id)))
+                                           dueDate: date, source: "ENT", done: done))
             }
         }
         persist()

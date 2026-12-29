@@ -67,7 +67,7 @@ enum RefreshCoordinator {
 
     static func refreshHomework() async {
         let api = APIClient.shared
-        guard api.hasAccount, !Task.isCancelled,
+        guard NetworkAvailability.shared.isOnline, api.hasAccount, !Task.isCancelled,
               let response: HomeworkResponse = try? await api.fetch("/homework"),
               !Task.isCancelled else { return }
         HomeworkLibrary().mergePronote(response.homework)
@@ -76,7 +76,7 @@ enum RefreshCoordinator {
     @discardableResult
     static func check() async -> Bool {
         let api = APIClient.shared
-        guard api.hasAccount else { return false }
+        guard NetworkAvailability.shared.isOnline, api.hasAccount else { return false }
         if api.pushEnabled && api.useServer { return true }
         do {
             let response: NotificationsResponse = try await api.fetch("/notifications?limit=100")
@@ -113,6 +113,7 @@ enum RefreshCoordinator {
 struct PronotePlusApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var api = APIClient.shared
+    @StateObject private var network = NetworkAvailability.shared
     @StateObject private var appearance = AppearanceStore()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -121,12 +122,18 @@ struct PronotePlusApp: App {
             ContentView()
                 .environmentObject(api)
                 .environmentObject(appearance)
+                .onChange(of: network.isOnline) { _, online in
+                    if online && scenePhase == .active && api.hasAccount && !api.isConnected {
+                        Task { await api.checkStatus() }
+                    }
+                }
                 .task(id: scenePhase) {
                     if scenePhase == .background {
                         RefreshCoordinator.schedule()
                     }
                     guard scenePhase == .active else { return }
-                    if api.hasAccount && !api.isConnected {
+                    await network.waitForInitialStatus()
+                    if network.isOnline && api.hasAccount && !api.isConnected {
                         await api.checkStatus()
                     }
                     while !Task.isCancelled {

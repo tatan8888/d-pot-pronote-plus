@@ -90,6 +90,10 @@ final class APIClient: ObservableObject {
         }
         return NativePronote.shared.cacheIdentifier
     }
+    var hasCachedData: Bool {
+        guard let id = cacheIdentifier else { return false }
+        return SchoolResponseCache.hasData(id) || ClassicDiskCache.read(id) != nil
+    }
 
     private func makeRequest(path: String, method: String = "GET", body: Data? = nil) throws -> URLRequest {
         guard hasServerConfiguration else {
@@ -122,9 +126,25 @@ final class APIClient: ObservableObject {
     }
 
     func fetch<T: Decodable>(_ path: String) async throws -> T {
+        let account = cacheIdentifier
+        let network = NetworkAvailability.shared
+        if !network.hasStatus { await network.waitForInitialStatus() }
+        func cached() throws -> T {
+            guard let account, let data = SchoolResponseCache.read(path, account: account) else {
+                throw URLError(.notConnectedToInternet)
+            }
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+        func decode(_ data: Data) throws -> T {
+            let result = try JSONDecoder().decode(T.self, from: data)
+            if let account, account == cacheIdentifier { SchoolResponseCache.write(data, path: path, account: account) }
+            return result
+        }
+        if network.hasStatus && !network.isOnline { return try cached() }
+        do {
         if !useServer {
             let data = try await NativePronote.shared.response(path)
-            return try JSONDecoder().decode(T.self, from: data)
+            return try decode(data)
         }
         let req = try makeRequest(path: path)
         let (data, response) = try await URLSession.shared.data(for: req)
@@ -138,7 +158,11 @@ final class APIClient: ObservableObject {
         guard (200...299).contains(http.statusCode) else {
             throw ConnectionError(message: "Le serveur a répondu avec le code \(http.statusCode).")
         }
-        return try JSONDecoder().decode(T.self, from: data)
+        return try decode(data)
+        } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains(error.code) {
+            if path != "/auth/status" { return try cached() }
+            throw error
+        }
     }
 
     func checkStatus() async {
@@ -273,7 +297,10 @@ final class APIClient: ObservableObject {
     }
 
     func disconnect() async {
-        if let cacheIdentifier { ClassicDiskCache.clear(cacheIdentifier) }
+        if let cacheIdentifier {
+            ClassicDiskCache.clear(cacheIdentifier)
+            SchoolResponseCache.clear(cacheIdentifier)
+        }
         SharedHomework.clear()
         if pushEnabled { await setPushEnabled(false) }
         if !useServer { NativePronote.shared.disconnect() }

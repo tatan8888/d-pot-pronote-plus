@@ -59,16 +59,15 @@ enum ENTHomeworkReader {
           const date = parseDate(match[1], false);
           if (!date) continue;
           const content = [];
-          for (let j = i + 1; j < lines.length && j <= i + 12; j++) {
+          for (let j = i + 1; j < lines.length; j++) {
             if (/^Pour\s+(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b/i.test(lines[j]) ||
-                /^(travaux a venir|seances du jour|plus de details|travail a faire)$/i.test(normalize(lines[j])) &&
-                normalize(lines[j]) !== 'travail a faire') break;
-            if (/^[—–-]$/.test(lines[j]) || /^(travail a faire|fait|a faire)$/.test(normalize(lines[j]))) continue;
+                /^(travaux a venir|seances du jour|plus de details|travail a faire|fait|a faire)$/.test(normalize(lines[j]))) break;
+            if (/^[—–-]$/.test(lines[j])) continue;
             content.push(lines[j]);
-            if (content.length >= 2) break;
           }
           if (content.length < 2) continue;
-          const [subject, instructions] = content;
+          const [subject, ...description] = content;
+          const instructions = description.join('\n');
           if (!items.some(item => item.date === date && item.subject === subject && item.instructions === instructions)) {
             items.push({subject, instructions, date});
           }

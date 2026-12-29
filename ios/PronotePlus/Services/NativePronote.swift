@@ -46,6 +46,7 @@ private enum CredentialVault {
 final class NativePronote {
     static let shared = NativePronote()
     private let authBlockedKey = "native.authenticationBlocked"
+    private var networkRetryAfter = Date.distantPast
     private var authenticationBlocked: Bool { UserDefaults.standard.bool(forKey: authBlockedKey) }
     private func blockAutomaticAuthentication() {
         UserDefaults.standard.set(true, forKey: authBlockedKey)
@@ -183,8 +184,12 @@ final class NativePronote {
             throw PronoteFailure("Reconnexion automatique suspendue. Vérifie ton accès sur Pronote, puis reconnecte le compte dans les réglages.")
         }
         guard let saved = CredentialVault.read() else { throw PronoteFailure("Connecte ton compte Pronote.") }
+        guard Date.now >= networkRetryAfter else { throw URLError(.notConnectedToInternet) }
         do {
             return try await resumeSession(saved)
+        } catch let error as URLError {
+            networkRetryAfter = Date(timeIntervalSinceNow: 60)
+            throw error
         } catch {
             blockAutomaticAuthentication()
             throw error
@@ -210,7 +215,7 @@ final class NativePronote {
         CredentialVault.delete()
         wire = nil
         invalidate()
-        for key in ["native.snapshots", "native.alerts", "native.alertSequence", "native.lessonDetails",
+        for key in ["native.snapshots", "native.alerts", "native.alertSequence", "native.lessonDetails", "native.seenInformation",
                     "native.horizon", "native.notificationCursor"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
@@ -430,10 +435,33 @@ final class NativePronote {
         ])
         return list(result["ListeTravauxAFaire"]).compactMap { h -> [String: Any]? in
             guard let d = date(text(h["PourLe"])), d >= Calendar.current.startOfDay(for: today) else { return nil }
-            let description = text(h["descriptif"]).replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            let description = Self.homeworkText(text(h["descriptif"]))
             return ["id": text(h["N"]), "subject": text(object(value(h["Matiere"]))["L"]),
                     "description": description, "date": iso(d, dayOnly: true), "done": h["TAFFait"] as? Bool ?? false]
         }
+    }
+
+    // Keep paragraph and list boundaries in the text displayed in the homework view.
+    private static func homeworkText(_ html: String) -> String {
+        var result = html
+            .replacingOccurrences(of: "(?i)<br\\s*/?>|</(?:p|div|li|tr|h[1-6])\\s*>", with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: "(?i)<li(?:\\s[^>]*)?>", with: "• ", options: .regularExpression)
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        let entities = ["&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&apos;": "'"]
+        for (entity, value) in entities { result = result.replacingOccurrences(of: entity, with: value) }
+        if let regex = try? NSRegularExpression(pattern: "&#(x[0-9a-fA-F]+|[0-9]+);") {
+            let source = result as NSString
+            let mutable = NSMutableString(string: result)
+            for match in regex.matches(in: result, range: NSRange(location: 0, length: source.length)).reversed() {
+                let code = source.substring(with: match.range(at: 1))
+                let number = code.hasPrefix("x") ? UInt32(code.dropFirst(), radix: 16) : UInt32(code)
+                if let number, let scalar = UnicodeScalar(number) {
+                    mutable.replaceCharacters(in: match.range, with: String(scalar))
+                }
+            }
+            result = mutable as String
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func information(_ w: PronoteWire) async throws -> [String: Any] {
@@ -539,11 +567,35 @@ final class NativePronote {
         let previousLessons = defaults.dictionary(forKey: "native.lessonDetails") as? [String: [String: String]] ?? [:]
         var alerts = defaults.array(forKey: "native.alerts") as? [[String: Any]] ?? []
         var sequence = defaults.integer(forKey: "native.alertSequence")
+        // Information IDs can change between Pronote sessions. Remember the
+        // content independently so old announcements are not sent again.
+        if let information {
+            let saved = defaults.stringArray(forKey: "native.seenInformation")
+            var seen = Set(saved ?? [])
+            var ordered = saved ?? []
+            for item in information {
+                let title = text(item["title"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { continue }
+                let fingerprint = stable([title.lowercased(), text(item["author"]).lowercased(), text(item["date"])])
+                guard seen.insert(fingerprint).inserted else { continue }
+                ordered.append(fingerprint)
+                if saved != nil {
+                    sequence += 1
+                    alerts.insert(["id": sequence, "category": "announcements", "title": "Information · " + title,
+                                   "body": text(item["author"]), "created_at": ISO8601DateFormatter().string(from: .now),
+                                   "is_read": false], at: 0)
+                }
+            }
+            if !ordered.isEmpty {
+                defaults.set(Array(ordered.suffix(2000)), forKey: "native.seenInformation")
+            }
+        }
         if let old {
             for (id, value) in snapshot.sorted(by: { $0.key < $1.key }) {
+                if id.hasPrefix("information:") { continue }
                 let newLesson = lessonDetails[id].map { ($0["start"] ?? "") < previousHorizon } ?? false
                 let changed = old[id].map { $0 != value } ??
-                    (id.hasPrefix("grade:") || id.hasPrefix("homework:") || id.hasPrefix("information:") || newLesson)
+                    (id.hasPrefix("grade:") || id.hasPrefix("homework:") || newLesson)
                 guard changed, let detail = descriptions[id] else { continue }
                 sequence += 1
                 alerts.insert(["id": sequence, "category": detail.0, "title": detail.1, "body": detail.2,

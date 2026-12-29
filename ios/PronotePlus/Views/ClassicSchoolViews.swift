@@ -58,10 +58,11 @@ struct ClassicHomework: View {
                         SubjectStripe(subject: item.subject).frame(height: 52)
                         Button { detail = item } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(item.subject).font(.headline)
+                                Text(item.subject).font(.headline).fixedSize(horizontal: false, vertical: true)
                                 Text(ClassicDates.day(item.dueDate) + " · " + item.source)
                                     .font(.footnote).foregroundStyle(style.muted)
-                                Text(item.instructions).font(.subheadline).lineLimit(3)
+                                Text(item.instructions).font(.subheadline)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.buttonStyle(.plain)
                         Button { library.toggle(item.id) } label: {
@@ -326,7 +327,7 @@ struct ClassicSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             group("Apparence") {
-                ForEach(["Classique", "Clair", "Liquid Glass", "Frutiger Aero", "Royal"], id: \.self) { preset in
+                ForEach(["Classique", "Clair", "Liquid Glass", "Frutiger Aero", "Royal", "Persona 3", "Persona 4", "Persona 5"], id: \.self) { preset in
                     Button { style.apply(preset) } label: {
                         HStack {
                             Text(preset); Spacer()
@@ -357,6 +358,17 @@ struct ClassicSettings: View {
                         PhotosPicker(selection: $photo, matching: .images) {
                             Label("Choisir une image", systemImage: "photo")
                         }
+                    } else {
+                        Picker("Fond", selection: Binding(
+                            get: { style.preferences.wallpaperTheme ?? "Frutiger Aero" },
+                            set: { style.preferences.wallpaperTheme = $0 }
+                        )) {
+                            ForEach(ThemeWallpaper.names, id: \.self) { Text($0).tag($0) }
+                        }
+                        Toggle("Animer le fond", isOn: Binding(
+                            get: { style.preferences.animatedWallpaper != false },
+                            set: { style.preferences.animatedWallpaper = $0 }
+                        ))
                     }
                 }
                 Toggle("Animations", isOn: $style.preferences.animations)
@@ -367,6 +379,9 @@ struct ClassicSettings: View {
                 Toggle("Courbes des notes", isOn: $style.preferences.charts)
                 Text("Les courbes s’affichent dans Mes notes lorsque des évaluations sont disponibles.")
                     .font(.footnote).foregroundStyle(style.muted)
+            }
+            group("Outils et accueil") {
+                StudySettingsView()
             }
             if !subjects.isEmpty {
                 group("Couleurs des matières") {

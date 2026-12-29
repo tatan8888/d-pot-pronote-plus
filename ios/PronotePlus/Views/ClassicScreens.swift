@@ -147,6 +147,7 @@ struct ClassicTimetable: View {
     @Binding var day: Date
     let lessons: [LessonItem]
     var showDay = true
+    var isAvailable = true
     var body: some View {
         VStack(spacing: 8) {
             if showDay {
@@ -156,7 +157,8 @@ struct ClassicTimetable: View {
             Text(showDay ? "Emploi du temps" : ClassicDates.day(day))
                 .font(style.font(16, weight: .semibold)).foregroundStyle(style.accent).frame(maxWidth: .infinity)
             if lessons.isEmpty {
-                Text("Pas de cours").foregroundStyle(style.muted).padding()
+                Text(isAvailable ? "Pas de cours" : "Cette journée n’a pas encore été enregistrée.")
+                    .foregroundStyle(style.muted).padding()
             } else {
                 let sorted = lessons.sorted { $0.start < $1.start }
                 ForEach(Array(sorted.enumerated()), id: \.offset) { index, lesson in

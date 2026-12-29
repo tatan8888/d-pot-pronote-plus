@@ -19,6 +19,8 @@ struct ClassicPreferences: Codable {
     var textSize = 17.0
     var wallpaper = false
     var personalWallpaper = false
+    var wallpaperTheme: String? = nil
+    var animatedWallpaper: Bool? = nil
     var headerPattern: Bool? = true
     var subjectColors: [String: String] = [:]
     var preset = "Classique"
@@ -94,7 +96,19 @@ final class ClassicStyle: ObservableObject {
         case "Frutiger Aero":
             p.header = "#007F9B"; p.background = "#075887"; p.surface = "#164766"
             p.border = "#82DBE9"; p.accent = "#D2F9FF"; p.radius = 18
-            p.glass = true; p.wallpaper = true
+            p.glass = true; p.wallpaper = true; p.wallpaperTheme = "Frutiger Aero"; p.blur = 0
+        case "Persona 3":
+            p.header = "#0755A3"; p.background = "#082B56"; p.surface = "#103B69"
+            p.border = "#4AA9F5"; p.accent = "#C4EDFF"; p.radius = 5
+            p.wallpaper = true; p.wallpaperTheme = preset; p.blur = 0
+        case "Persona 4":
+            p.header = "#9A7200"; p.background = "#292208"; p.surface = "#302A16"
+            p.border = "#E1B82B"; p.accent = "#FFE77A"; p.radius = 4
+            p.wallpaper = true; p.wallpaperTheme = preset; p.blur = 0
+        case "Persona 5":
+            p.header = "#A90920"; p.background = "#261017"; p.surface = "#241C20"
+            p.border = "#E5374C"; p.accent = "#FFCDD2"; p.radius = 2
+            p.wallpaper = true; p.wallpaperTheme = preset; p.blur = 0
         case "Royal":
             p.header = "#A90920"; p.background = "#151515"; p.surface = "#242124"
             p.border = "#E5374C"; p.accent = "#FFCDD2"; p.radius = 2
@@ -161,13 +175,14 @@ struct ClassicBackground: View {
                         if style.preferences.personalWallpaper, let image = appearance.wallpaper {
                             Image(uiImage: image).resizable().scaledToFill()
                         } else {
-                            Image("AeroLandscape").resizable().scaledToFill()
+                            ThemeWallpaper(theme: style.preferences.wallpaperTheme ?? "Frutiger Aero",
+                                         animated: style.preferences.animatedWallpaper != false && style.preferences.animations)
                         }
                     }
                         .frame(width: geo.size.width, height: geo.size.height).clipped()
                         .blur(radius: CGFloat(style.preferences.blur) / 2)
                 }
-                .overlay(.black.opacity(0.24))
+                .overlay(.black.opacity(0.20))
             }
         }.ignoresSafeArea().allowsHitTesting(false)
     }
@@ -232,7 +247,8 @@ struct PeriodSelector: View {
             Button(action: previous) { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                 .disabled(!canPrevious).accessibilityLabel("Précédent")
             Spacer(minLength: 0)
-            Text(title).font(.system(size: style.fontSize, weight: .semibold)).lineLimit(1)
+            Text(title).font(.system(size: style.fontSize, weight: .semibold))
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button(action: next) { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                 .disabled(!canNext).accessibilityLabel("Suivant")
