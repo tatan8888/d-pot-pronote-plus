@@ -108,6 +108,7 @@ struct ScheduleLiveActivity: Widget {
 struct PronoteWidgets: WidgetBundle {
     var body: some Widget {
         ScheduleWidget()
+        HomeworkWidget()
         ScheduleLiveActivity()
     }
 }

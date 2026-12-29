@@ -49,9 +49,11 @@ final class NativePronote {
     private var locked = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var gradeCache: [String: Any]?
+    private var gradeCachePeriod = ""
     private var lessonCache: [[String: Any]]?
     private var cacheDate = Date.distantPast
     var hasAccount: Bool { CredentialVault.read() != nil }
+    var cacheIdentifier: String? { CredentialVault.read().map { ClassicDiskCache.digest($0.uuid) } }
 
     private func acquire() async {
         if !locked { locked = true; return }
@@ -219,19 +221,39 @@ final class NativePronote {
         if let n = s.dropFirst().first?.wholeNumberValue, (1...labels.count).contains(n) { return labels[n - 1] }
         return s
     }
-    private func grades(_ w: PronoteWire) async throws -> [String: Any] {
-        if let gradeCache, Date().timeIntervalSince(cacheDate) < 60 { return gradeCache }
+    private func preferredPeriod(_ periods: [[String: Any]]) -> String {
+        let now = Date()
+        let dated = periods.compactMap { p -> (String, Date, Date)? in
+            guard let start = date(text(p["dateDebut"])), let end = date(text(p["dateFin"])) else { return nil }
+            return (text(p["N"]), start, end.addingTimeInterval(86400))
+        }
+        let active = dated.filter { $0.1 <= now && now < $0.2 }
+            .sorted { $0.2.timeIntervalSince($0.1) < $1.2.timeIntervalSince($1.1) }
+        if let first = active.first { return first.0 }
+        return dated.filter { $0.1 <= now }.sorted { $0.1 > $1.1 }.first?.0
+            ?? periods.first.map { text($0["N"]) } ?? ""
+    }
+
+    private func grades(_ w: PronoteWire, requested: String? = nil) async throws -> [String: Any] {
         let periods = list(w.general["ListePeriodes"])
+        let preferred = preferredPeriod(periods)
+        let selected = requested.flatMap { id in periods.contains { text($0["N"]) == id } ? id : nil } ?? preferred
+        if let gradeCache, gradeCachePeriod == selected, Date().timeIntervalSince(cacheDate) < 300 { return gradeCache }
         var output: [[String: Any]] = []
-        var current = ""
         for p in periods {
             let id = text(p["N"]), name = text(p["L"])
+            guard id == selected else {
+                output.append(["id": id, "name": name, "grades": [], "averages": [],
+                               "overall_average": "", "class_overall_average": ""])
+                continue
+            }
             let result = try await w.post("DernieresNotes", tab: 198, data: ["Periode": ["N": id, "L": name]])
             let rawGrades = list(result["listeDevoirs"]).map { g -> [String: Any] in
                 let grade = gradeText(g["note"])
                 let out = gradeText(g["bareme"])
                 var row: [String: Any] = [
                     "id": text(g["N"]), "subject": text(object(value(g["service"]))["L"]),
+                    "title": text(g["Devoir"]),
                     "grade": grade, "out_of": out, "out_of_num": number(out) ?? 20,
                     "coefficient": number(text(g["coefficient"])) ?? 1,
                     "average": gradeText(g["moyenne"]), "comment": text(g["commentaire"]),
@@ -243,18 +265,19 @@ final class NativePronote {
             let averages = list(result["listeServices"]).map { a -> [String: Any] in
                 var row: [String: Any] = ["subject": text(a["L"]), "student": gradeText(a["moyEleve"]),
                                           "class_average": gradeText(a["moyClasse"])]
+                let appreciation = text(a["appreciation"])
+                if !appreciation.isEmpty { row["appreciation"] = appreciation }
                 if let n = number(gradeText(a["moyEleve"])) { row["student_num"] = n }
                 return row
             }
             output.append(["id": id, "name": name, "grades": rawGrades, "averages": averages,
                            "overall_average": gradeText(result["moyGenerale"]),
                            "class_overall_average": gradeText(result["moyGeneraleClasse"])])
-            if let start = date(text(p["dateDebut"])), let end = date(text(p["dateFin"])),
-               Date() >= start && Date() <= end.addingTimeInterval(86400) { current = name }
         }
-        let result: [String: Any] = ["current_period": current.isEmpty ? (output.last?["name"] as? String ?? "") : current,
+        let result: [String: Any] = ["current_period": periods.first { text($0["N"]) == preferred }.map { text($0["L"]) } ?? "",
                                      "periods": output]
         gradeCache = result
+        gradeCachePeriod = selected
         cacheDate = .now
         return result
     }
@@ -264,8 +287,61 @@ final class NativePronote {
         let days = cal.dateComponents([.day], from: cal.startOfDay(for: first), to: cal.startOfDay(for: d)).day ?? 0
         return 1 + Int(floor(Double(days) / 7))
     }
-    private func lessons(_ w: PronoteWire, days: Int) async throws -> [[String: Any]] {
-        let today = Calendar.current.startOfDay(for: .now)
+    private func selectedPeriod(_ w: PronoteWire, path: String) throws -> [String: Any] {
+        let periods = list(w.general["ListePeriodes"])
+        let requested = URLComponents(string: "https://local" + path)?.queryItems?.first { $0.name == "period" }?.value
+        let id = requested ?? preferredPeriod(periods)
+        guard let period = periods.first(where: { text($0["N"]) == id }) else {
+            throw PronoteFailure("Période indisponible.")
+        }
+        return period
+    }
+
+    private func report(_ w: PronoteWire, path: String) async throws -> [String: Any] {
+        let p = try selectedPeriod(w, path: path)
+        let result = try await w.post("PageBulletins", tab: 13, data: [
+            "periode": ["G": 2, "N": text(p["N"]), "L": text(p["L"])]
+        ])
+        let subjects = list(result["ListeServices"]).map { s -> [String: Any] in
+            ["id": text(s["N"]), "name": text(s["L"]),
+             "teachers": list(s["ListeProfesseurs"]).map { text($0["L"]) },
+             "comments": list(s["ListeAppreciations"]).map { text($0["L"]) },
+             "average": gradeText(s["MoyenneEleve"]), "classAverage": gradeText(s["MoyenneClasse"])]
+        }
+        let overall = list(object(value(result["ObjetListeAppreciations"]))["ListeAppreciations"])
+            .map { text($0["L"]) }
+        return ["available": result["Message"] == nil && result["ListeServices"] != nil,
+                "subjects": subjects, "comments": overall]
+    }
+
+    private func carnet(_ w: PronoteWire, path: String) async throws -> [String: Any] {
+        let p = try selectedPeriod(w, path: path)
+        guard let start = date(text(p["dateDebut"])), let end = date(text(p["dateFin"])) else {
+            throw PronoteFailure("Dates de période indisponibles.")
+        }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "dd/MM/yyyy HH:mm:ss"
+        let result = try await w.post("PagePresence", tab: 19, data: [
+            "periode": ["G": 2, "N": text(p["N"]), "L": text(p["L"])],
+            "DateDebut": ["_T": 7, "V": f.string(from: start)],
+            "DateFin": ["_T": 7, "V": f.string(from: end.addingTimeInterval(86399))]
+        ])
+        let events = list(result["listeAbsences"]).compactMap { e -> [String: Any]? in
+            let g = e["G"] as? Int ?? 0
+            guard [13, 14].contains(g) else { return nil }
+            let start = date(text(e[g == 13 ? "dateDebut" : "date"]))
+            let end = date(text(e["dateFin"]))
+            return ["id": text(e["N"]), "kind": g == 13 ? "Absences aux cours" : "Retards",
+                    "start": iso(start), "end": iso(end),
+                    "reasons": list(e["listeMotifs"]).map { text($0["L"]) },
+                    "justified": e["justifie"] as? Bool ?? false,
+                    "hours": g == 13 ? text(e["NbrHeures"]) : "\(text(e["duree"])) min"]
+        }
+        return ["events": events]
+    }
+    private func lessons(_ w: PronoteWire, days: Int, from: Date = .now) async throws -> [[String: Any]] {
+        let today = Calendar.current.startOfDay(for: from)
         let end = Calendar.current.date(byAdding: .day, value: max(1, min(days, 21)), to: today) ?? today
         let first = try week(today, w), last = try week(end, w)
         var rows: [[String: Any]] = []
@@ -371,6 +447,7 @@ final class NativePronote {
     func response(_ path: String) async throws -> Data {
         await acquire()
         defer { release() }
+        try Task.checkCancellation()
         let endpoint = path.split(separator: "?").first.map(String.init) ?? path
         if endpoint == "/auth/status", CredentialVault.read() == nil {
             return try JSONSerialization.data(withJSONObject: ["connected": false])
@@ -389,10 +466,23 @@ final class NativePronote {
                 result = ["connected": true, "student_name": text(w.resource["L"]),
                           "school_name": text(object(value(w.resource["Etablissement"]))["L"]),
                           "class_name": text(object(w.resource["classeDEleve"])["L"])]
-            case "/grades": result = try await grades(w)
+            case "/grades":
+                let query = URLComponents(string: "https://local" + path)?.queryItems
+                result = try await grades(w, requested: query?.first { $0.name == "period" }?.value)
             case "/timetable":
-                let days = Int(path.components(separatedBy: "days=").last ?? "") ?? 7
-                result = ["lessons": try await lessons(w, days: days)]
+                let query = URLComponents(string: "https://local" + path)?.queryItems
+                let days = Int(query?.first { $0.name == "days" }?.value ?? "") ?? 7
+                let day = date(query?.first { $0.name == "date" }?.value ?? "") ?? {
+                    let f = DateFormatter()
+                    f.locale = Locale(identifier: "en_US_POSIX")
+                    f.dateFormat = "yyyy-MM-dd"
+                    return f.date(from: query?.first { $0.name == "date" }?.value ?? "") ?? Date()
+                }()
+                result = ["lessons": try await lessons(w, days: days, from: day)]
+            case "/homework":
+                result = ["homework": try await homework(w)]
+            case "/report": result = try await report(w, path: path)
+            case "/carnet": result = try await carnet(w, path: path)
             case "/dashboard":
                 let g = try await grades(w)
                 let periods = list(g["periods"])

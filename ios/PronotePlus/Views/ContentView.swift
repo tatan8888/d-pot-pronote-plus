@@ -1,386 +1,428 @@
 import SwiftUI
 import WidgetKit
-import PhotosUI
 
-private enum Page: String, CaseIterable, Identifiable {
-    case home = "Accueil", grades = "Notes", timetable = "Cours", alerts = "Alertes", settings = "Réglages"
-    var id: String { rawValue }
-    var symbol: String {
-        switch self {
-        case .home: return "house.fill"
-        case .grades: return "chart.bar.xaxis"
-        case .timetable: return "calendar"
-        case .alerts: return "bell.fill"
-        case .settings: return "slider.horizontal.3"
-        }
-    }
+private struct SchoolGroup: Identifiable {
+    let title: String
+    let pages: [SchoolPage]
+    var id: String { title }
+}
+
+private enum SchoolPage: String, CaseIterable {
+    case home = "Page d’accueil", timetable = "Emploi du temps"
+    case resources = "Contenus et ressources", homework = "Travail à faire", forums = "Forums pédagogiques"
+    case carnet = "Carnet", grades = "Mes notes", report = "Relevé", bulletin = "Bulletin"
+    case classBulletin = "Bulletin de la classe", skills = "Bilan périodique"
+    case information = "Informations & sondages", appointments = "Mes rendez-vous", agenda = "Agenda", canteen = "Menu"
+    case messages = "Messagerie ENT", account = "Compte", documents = "Documents", settings = "Réglages"
+
+    static let groups: [SchoolGroup] = [
+        .init(title: "Cahier de textes", pages: [.resources, .homework, .forums]),
+        .init(title: "Vie scolaire", pages: [.carnet]),
+        .init(title: "Notes", pages: [.grades, .report, .bulletin, .classBulletin]),
+        .init(title: "Compétences", pages: [.skills]),
+        .init(title: "Communication", pages: [.information, .appointments, .agenda, .canteen, .messages]),
+        .init(title: "Mes données", pages: [.account, .documents, .settings])
+    ]
 }
 
 struct ContentView: View {
     @EnvironmentObject private var api: APIClient
-    @EnvironmentObject private var appearance: AppearanceStore
+    @StateObject private var style = ClassicStyle()
+    @StateObject private var library = HomeworkLibrary()
     @ObservedObject private var live = ScheduleLiveController.shared
-    @State private var page: Page = .home
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var page: SchoolPage = .home
+    @State private var menu = false
+    @State private var expanded: String?
     @State private var showAccount = false
-    @State private var dashboard: DashboardResponse?
-    @State private var grades: GradesResponse?
-    @State private var lessons: [LessonItem] = []
-    @State private var alerts: [NotificationItem] = []
-    @State private var message: String?
-    @State private var loading = false
+    @State private var ent: ENTDestination?
+    @State private var snapshot = ClassicSnapshot()
+    @State private var selectedPeriod = ""
+    @State private var homeDay = Date()
+    @State private var timetableDay = Date()
+    @State private var lastFetch: [String: Date] = [:]
+    @State private var error: String?
+    @State private var activeCache: String?
+    @State private var loadingKeys: Set<String> = []
+    @State private var reports: [String: SchoolReport] = [:]
+    @State private var carnets: [String: SchoolCarnet] = [:]
+
+    private var period: PeriodItem? {
+        guard let grades = snapshot.grades else { return nil }
+        return grades.periods.first { $0.id == selectedPeriod }
+            ?? grades.periods.first { $0.name == grades.currentPeriod }
+    }
+    private var loadKey: String {
+        let day = page == .home ? ClassicDates.key(homeDay) : page == .timetable ? ClassicDates.key(timetableDay) : ""
+        let selection = [SchoolPage.grades, .report, .bulletin, .classBulletin, .skills, .carnet].contains(page) ? selectedPeriod : ""
+        return "\(page.rawValue)|\(day)|\(selection)|\(api.isConnected)"
+    }
 
     var body: some View {
-        ZStack {
-            AppBackdrop()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    heading
-                    if page == .settings {
-                        AppearanceSettings(showAccount: $showAccount)
-                    } else if !api.isConnected {
-                        GlassPanel {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Label("Ton espace scolaire", systemImage: "sparkles")
-                                    .font(.title2.bold())
-                                Text("Connecte ton compte Pronote pour retrouver tes cours et tes notes.")
-                                    .font(.subheadline)
-                                Button("Connecter mon compte") { showAccount = true }
-                                    .buttonStyle(GlossButtonStyle())
-                                if let error = api.lastError {
-                                    Text(error).font(.footnote)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
+        ZStack(alignment: .trailing) {
+            ClassicBackground()
+            VStack(spacing: 0) {
+                header
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: style.preferences.compact ? 6 : 12) {
+                        if let error {
+                            HStack {
+                                Text(error).font(.footnote)
+                                Spacer()
+                                Button { self.error = nil } label: { Image(systemName: "xmark") }
+                            }.padding(12).modifier(ClassicSurface())
                         }
-                    } else {
-                        if loading { ProgressView().tint(.white) }
-                        if let message {
-                            GlassPanel {
-                                Text(message).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                        if needsPronote && !api.isConnected && snapshot.dashboard == nil {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("Connecter Pronote").font(.title2.bold())
+                                Text("Ajoute ton compte pour afficher tes notes et ton emploi du temps.")
+                                Button("Configurer Pronote") { showAccount = true }.buttonStyle(.borderedProminent)
+                                Button("Connecter Mon ENT Occitanie") { ent = .home }
+                            }.padding(16).modifier(ClassicSurface())
+                        } else {
+                            content
+                        }
+                    }
+                    .frame(maxWidth: 720)
+                    .padding(.horizontal, 8).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity)
+                }
+                .refreshable { await load(force: true) }
+                if page == .grades, let period {
+                    averageFooter(period)
+                }
+            }
+            .foregroundStyle(style.ink)
+            if menu {
+                Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { closeMenu() }
+                drawer
+            }
+        }
+        .environmentObject(style)
+        .environmentObject(library)
+        .tint(style.accent)
+        .sheet(isPresented: $showAccount, onDismiss: { Task { await api.checkStatus() } }) {
+            AccountConnectionView().environmentObject(api)
+        }
+        .sheet(item: $ent) { destination in
+            ENTConnectionView(destination: destination, onImportHomework: { draft in
+                library.add(draft)
+                page = .homework
+            })
+        }
+        .onOpenURL { url in
+            guard url.scheme == "pronoteplus" else { return }
+            if url.host == "homework" { page = .homework; menu = false }
+            if url.host == "schedule" { page = .timetable; menu = false }
+        }
+        .onChange(of: api.cacheIdentifier) { _, id in restore(id) }
+        .onAppear { restore(api.cacheIdentifier) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { library.refreshCompletion() }
+        }
+        .task(id: loadKey) { await load() }
+    }
+
+    private var needsPronote: Bool {
+        ![.settings, .homework, .messages, .account, .documents].contains(page)
+    }
+    private var header: some View {
+        ZStack(alignment: .bottom) {
+            style.header
+            HStack(spacing: 8) {
+                ZStack {
+                    Circle().fill(.white.opacity(0.22))
+                    Image(systemName: "person.fill").foregroundStyle(.white.opacity(0.85))
+                }.frame(width: 48, height: 48)
+                Text(api.studentName.isEmpty ? (snapshot.dashboard?.studentName ?? "Pronote+") : api.studentName)
+                    .font(.subheadline).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { go(.home) } label: { Image(systemName: "house.fill").frame(width: 40, height: 44) }
+                Button { openMenu() } label: { Image(systemName: "line.3.horizontal").frame(width: 42, height: 44) }
+                    .accessibilityLabel("Menu")
+            }
+            .padding(.horizontal, 12).padding(.bottom, 30)
+            Text(page.rawValue).font(.system(size: 19, weight: .semibold)).padding(.bottom, 8)
+        }
+        .foregroundStyle(.white)
+        .frame(height: 88)
+        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: style.radius, bottomTrailingRadius: style.radius))
+    }
+    private func openMenu() { withAnimation(style.preferences.animations ? .easeInOut(duration: 0.18) : nil) { menu = true } }
+    private func closeMenu() { withAnimation(style.preferences.animations ? .easeInOut(duration: 0.18) : nil) { menu = false } }
+    private func go(_ destination: SchoolPage) {
+        page = destination
+        error = nil
+        closeMenu()
+        if destination == .messages { ent = .messages }
+    }
+    private var drawer: some View {
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                Spacer(minLength: 22)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(api.studentName.isEmpty ? "Compte élève" : api.studentName).font(.headline)
+                        Text("Espace élève").font(.subheadline).padding(.top, 4)
+                        ClassicDivider().padding(.vertical, 12)
+                        menuButton(.timetable)
+                        ForEach(SchoolPage.groups) { group in
+                            VStack(alignment: .leading, spacing: 0) {
+                                Button {
+                                    withAnimation(style.preferences.animations ? .easeInOut(duration: 0.15) : nil) {
+                                        expanded = expanded == group.title ? nil : group.title
+                                    }
+                                } label: {
+                                    HStack {
+                                        Text(group.title).fontWeight(.semibold)
+                                        Spacer()
+                                        Image(systemName: expanded == group.title ? "chevron.up" : "chevron.down").font(.caption)
+                                    }.padding(.vertical, 14)
+                                }
+                                if expanded == group.title {
+                                    ForEach(group.pages, id: \.self) { item in
+                                        menuButton(item).padding(.leading, 14)
+                                    }
+                                }
                             }
                         }
-                        pageContent
-                        Button {
-                            Task { await load() }
-                        } label: {
-                            Label("Actualiser", systemImage: "arrow.clockwise")
-                        }
-                        .buttonStyle(GlossButtonStyle())
-                    }
+                        Button("Changer de compte") { closeMenu(); showAccount = true }.padding(.vertical, 14)
+                    }.padding(16)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 24)
-            }
-            .refreshable { await load() }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) { navigation }
-        .sheet(isPresented: $showAccount, onDismiss: {
-            Task { await api.checkStatus() }
-        }) {
-            AccountConnectionView()
-                .environmentObject(api)
-                .environmentObject(appearance)
-        }
-        .task(id: "\(page.rawValue)-\(api.isConnected)") { await load() }
-    }
-
-    private var heading: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: "graduationcap.fill")
-                Text("PRONOTE+").tracking(3)
-            }
-            .font(.caption.weight(.heavy))
-            .foregroundStyle(.white.opacity(0.9))
-            Text(page.rawValue)
-                .font(.system(size: 43, weight: .black, design: .rounded))
-                .italic(appearance.theme == .royal)
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.32), radius: 5, x: 0, y: 3)
-                .accessibilityAddTraits(.isHeader)
-            if page == .home {
-                Text(Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide)).capitalized)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .shadow(radius: 3)
-            }
-        }
-    }
-
-    private var navigation: some View {
-        HStack(spacing: 2) {
-            ForEach(Page.allCases) { item in
-                Button {
-                    withAnimation(appearance.animations ? .spring(response: 0.3, dampingFraction: 0.8) : nil) {
-                        page = item
-                    }
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: item.symbol).font(.system(size: 19, weight: .semibold))
-                        Text(item.rawValue).font(.system(size: 10, weight: .bold))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .foregroundStyle(page == item ? Color.white : Color.primary)
-                    .background {
-                        if page == item {
-                            Capsule().fill(appearance.accent.gradient)
-                        }
-                    }
+                .frame(width: max(180, geo.size.width - 92))
+                .background(style.surface)
+                VStack(spacing: 16) {
+                    Button { closeMenu() } label: { Image(systemName: "line.3.horizontal") }
+                    Divider()
+                    Button { go(.settings) } label: { Image(systemName: "slider.horizontal.3") }
+                        .accessibilityLabel("Réglages")
+                    Divider()
+                    Button { go(.account) } label: { Image(systemName: "person.crop.rectangle") }
+                    Spacer()
+                    Button { closeMenu(); showAccount = true } label: { Image(systemName: "person.crop.circle") }
+                        .accessibilityLabel("Connexion")
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(page == item ? [.isSelected] : [])
+                .font(.title2).foregroundStyle(.black.opacity(0.7)).padding(12)
+                .frame(width: 64).background(Color(white: 0.82))
             }
         }
-        .padding(6)
-        .modifier(NavigationGlass())
-        .padding(.horizontal, 12)
-        .padding(.bottom, 4)
+        .foregroundStyle(style.ink)
+    }
+    private func menuButton(_ item: SchoolPage) -> some View {
+        Button { go(item) } label: {
+            Text(item.rawValue).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
+        }.buttonStyle(.plain)
     }
 
-    @ViewBuilder private var pageContent: some View {
+    @ViewBuilder private var content: some View {
         switch page {
         case .home:
-            if let dashboard {
-                GlassPanel {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("Moyenne générale", systemImage: "chart.line.uptrend.xyaxis").font(.subheadline.bold())
-                        Text(dashboard.overallAverage.isEmpty ? "—" : "\(dashboard.overallAverage) / 20")
-                            .font(.system(size: 34, weight: .heavy, design: .rounded))
-                        Text(dashboard.studentName).font(.caption)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Button {
-                    if live.active {
-                        Task { await live.stop() }
-                    } else {
-                        live.start(dashboard.nextLessons)
-                    }
-                } label: {
-                    Label(live.active ? "Arrêter l’activité en direct" : "Afficher sur l’écran verrouillé", systemImage: "lock.rectangle")
-                }
-                .buttonStyle(GlossButtonStyle())
-                if let error = live.error { Text(error).font(.footnote).foregroundStyle(.white) }
-                GlassPanel {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Label("Prochains cours", systemImage: "clock.fill").font(.title3.bold())
-                        if dashboard.nextLessons.isEmpty { Text("Aucun cours à venir").font(.subheadline) }
-                        ForEach(dashboard.nextLessons) { LessonRow(lesson: $0) }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                GlassPanel {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Label("Devoirs", systemImage: "book.closed.fill").font(.title3.bold())
-                        if dashboard.upcomingHomework.isEmpty { Text("Aucun devoir à venir").font(.subheadline) }
-                        ForEach(dashboard.upcomingHomework) { hw in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(hw.subject).font(.headline)
-                                Text(hw.description).font(.subheadline)
-                                Text(hw.date).font(.caption)
-                            }
+            ClassicSection(title: "Travail à faire pour les prochains jours", action: { go(.homework) }) {
+                let upcoming = library.items.filter { !$0.done && $0.dueDate >= Calendar.current.startOfDay(for: .now) }
+                if upcoming.isEmpty { empty("Aucun travail à faire à venir") }
+                ForEach(Array(upcoming.prefix(3))) { item in
+                    HStack {
+                        SubjectStripe(subject: item.subject).frame(height: 34)
+                        VStack(alignment: .leading) {
+                            Text(item.subject).font(.headline)
+                            Text(ClassicDates.day(item.dueDate)).font(.caption).foregroundStyle(style.muted)
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                        Spacer()
+                    }.padding(.vertical, 6)
                 }
             }
-        case .grades:
-            if let grades {
-                ForEach(grades.periods) { period in
-                    GlassPanel {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(period.name).font(.title3.bold())
-                            Text("Moyenne \(period.overallAverage) / 20").font(.headline)
-                            ForEach(period.averages) { avg in
-                                HStack { Text(avg.subject); Spacer(); Text(avg.student).bold() }.font(.subheadline)
-                            }
-                            ForEach(period.grades) { grade in
-                                HStack {
-                                    VStack(alignment: .leading) {
-                                        Text(grade.subject).font(.headline)
-                                        Text(grade.date).font(.caption)
-                                    }
-                                    Spacer()
-                                    Text("\(grade.grade)/\(grade.outOf)").font(.title3.bold())
-                                }
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+            ClassicSection(title: "Emploi du temps", action: { timetableDay = homeDay; go(.timetable) }) {
+                PeriodSelector(title: ClassicDates.day(homeDay), previous: { homeDay = ClassicDates.adding(-1, to: homeDay) },
+                               next: { homeDay = ClassicDates.adding(1, to: homeDay) })
+                ClassicTimetable(day: $homeDay, lessons: snapshot.schedules[ClassicDates.key(homeDay)] ?? [], showDay: false)
+            }
+            ClassicSection(title: "Dernières notes", action: { go(.grades) }) {
+                if let p = period, !p.grades.isEmpty {
+                    ForEach(Array(p.grades.sorted { $0.date > $1.date }.prefix(3))) { g in
+                        HStack { Text(g.subject); Spacer(); Text(g.grade + "/" + g.outOf).fontWeight(.semibold) }
+                            .padding(8)
                     }
-                }
+                } else { empty("Aucune nouvelle note") }
+            }
+            ClassicSection(title: "Carnet de correspondance", action: { go(.carnet) }) { empty("Aucun événement chargé") }
+            ClassicSection(title: "Agenda", action: { go(.agenda) }) { empty("Ouvre l’agenda pour consulter les événements disponibles.") }
+            if let dashboard = snapshot.dashboard {
+                Button {
+                    if live.active { Task { await live.stop() } } else { live.start(dashboard.nextLessons) }
+                } label: {
+                    Label(live.active ? "Arrêter l’activité en direct" : "Afficher le prochain cours sur l’écran verrouillé",
+                          systemImage: "lock.rectangle")
+                }.buttonStyle(.bordered)
+                if let message = live.error { Text(message).font(.footnote) }
             }
         case .timetable:
-            if lessons.isEmpty { emptyPanel("Aucun cours disponible", symbol: "calendar") }
-            ForEach(lessons) { lesson in
-                GlassPanel { LessonRow(lesson: lesson).frame(maxWidth: .infinity, alignment: .leading) }
-            }
-        case .alerts:
-            if alerts.isEmpty { emptyPanel("Aucune alerte pour le moment", symbol: "bell.slash") }
-            ForEach(alerts) { alert in
-                GlassPanel {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(alert.title).font(.headline)
-                        Text(alert.body).font(.subheadline)
-                        Text(alert.createdAt.prefix(16).replacingOccurrences(of: "T", with: " ")).font(.caption)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        case .settings: EmptyView()
+            ClassicTimetable(day: $timetableDay, lessons: snapshot.schedules[ClassicDates.key(timetableDay)] ?? [])
+        case .grades:
+            if let grades = snapshot.grades {
+                ClassicGrades(data: grades, selectedID: $selectedPeriod)
+            } else { empty("Notes indisponibles pour le moment.") }
+        case .homework:
+            ClassicHomework(openENT: { ent = .homework })
+        case .resources:
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Contenus et ressources").font(.headline)
+                Text("Consulte les séances et documents disponibles dans le cahier de textes.")
+                Button("Ouvrir le cahier de textes ENT") { ent = .homework }
+                Button("Travail à faire") { go(.homework) }
+            }.padding(16).modifier(ClassicSurface())
+        case .report, .bulletin, .skills:
+            if let grades = snapshot.grades {
+                let index = grades.periods.firstIndex { $0.id == period?.id } ?? 0
+                PeriodSelector(title: period?.name ?? "Période", previous: { select(index - 1) },
+                               next: { select(index + 1) }, canPrevious: index > 0,
+                               canNext: index + 1 < grades.periods.count)
+                ClassicReportView(report: reports[period?.id ?? grades.periods.first?.id ?? ""])
+            } else { empty("Aucun bilan chargé.") }
+        case .classBulletin:
+            empty("Le bulletin de la classe dépend des autorisations de l’établissement.")
+        case .carnet:
+            if let grades = snapshot.grades {
+                let index = grades.periods.firstIndex { $0.id == period?.id } ?? 0
+                PeriodSelector(title: period?.name ?? "Période", previous: { select(index - 1) },
+                               next: { select(index + 1) }, canPrevious: index > 0,
+                               canNext: index + 1 < grades.periods.count)
+                ClassicCarnetView(carnet: carnets[period?.id ?? grades.periods.first?.id ?? ""])
+            } else { empty("Carnet en cours de chargement.") }
+        case .messages:
+            Button("Ouvrir la messagerie ENT") { ent = .messages }.buttonStyle(.borderedProminent)
+        case .information, .appointments, .agenda, .canteen:
+            empty("Aucune donnée disponible pour cette rubrique avec la connexion actuelle.")
+        case .account:
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Compte").font(.headline)
+                Text(api.studentName.isEmpty ? "Compte non connecté" : api.studentName)
+                Button("Sécurisation et connexion du compte") { showAccount = true }
+                ClassicDivider()
+                Button("Préférences d’affichage") { go(.settings) }
+            }.padding(16).modifier(ClassicSurface())
+        case .documents:
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Documents reçus").font(.footnote).foregroundStyle(style.muted).padding(12)
+                Button("À signer") { error = "Aucun document à signer n’est disponible dans les données reçues." }.padding(12)
+                ClassicDivider()
+                Button("Bulletins et bilans") { go(.bulletin) }.padding(12)
+                ClassicDivider()
+                Button("Autres") { error = "Aucun document supplémentaire n’est disponible dans les données reçues." }.padding(12)
+            }.frame(maxWidth: .infinity, alignment: .leading).modifier(ClassicSurface())
+        case .settings:
+            ClassicSettings(subjects: Array(Set(snapshot.grades?.periods.flatMap { $0.averages.map(\.subject) } ?? [])).sorted(),
+                            openAccount: { showAccount = true }, openENT: { ent = .home })
+        case .forums:
+            empty("Les forums pédagogiques ne sont pas disponibles avec cette connexion.")
         }
     }
-
-    private func emptyPanel(_ title: String, symbol: String) -> some View {
-        GlassPanel { Label(title, systemImage: symbol).frame(maxWidth: .infinity, alignment: .leading) }
+    private func empty(_ text: String) -> some View {
+        Text(text).font(.system(size: style.fontSize)).foregroundStyle(style.muted)
+            .frame(maxWidth: .infinity).padding(16)
     }
-
-    private func load() async {
-        guard api.isConnected, page != .settings else { return }
-        loading = true
-        message = nil
-        defer { loading = false }
+    private func averageFooter(_ period: PeriodItem) -> some View {
+        VStack(spacing: 4) {
+            HStack {
+                Text("Moyenne générale élève").fontWeight(.bold); Spacer()
+                Text(period.overallAverage.isEmpty ? "—" : period.overallAverage).fontWeight(.bold)
+            }
+            HStack {
+                Text("Moyenne générale classe"); Spacer()
+                Text(period.classOverallAverage.isEmpty ? "—" : period.classOverallAverage)
+            }.font(.subheadline)
+        }.padding(14).foregroundStyle(style.accent).modifier(ClassicSurface()).padding(8)
+    }
+    private func select(_ index: Int) {
+        guard let grades = snapshot.grades, grades.periods.indices.contains(index) else { return }
+        selectedPeriod = grades.periods[index].id
+    }
+    private func restore(_ id: String?) {
+        guard id != activeCache else { return }
+        activeCache = id
+        snapshot = id.flatMap { ClassicDiskCache.read($0) } ?? ClassicSnapshot()
+        selectedPeriod = ""; lastFetch = [:]; reports = [:]; carnets = [:]; error = nil
+        if id == nil { library.clear() }
+    }
+    private func save() {
+        if let id = activeCache { ClassicDiskCache.write(snapshot, id: id) }
+    }
+    private func fresh(_ key: String, force: Bool) -> Bool {
+        !force && (lastFetch[key].map { Date().timeIntervalSince($0) < 180 } ?? false)
+    }
+    private func load(force: Bool = false) async {
+        guard api.isConnected else { return }
+        let target = page
+        let key = loadKey
+        guard !fresh(key, force: force), !loadingKeys.contains(key) else { return }
+        loadingKeys.insert(key)
+        defer { loadingKeys.remove(key) }
         do {
-            switch page {
+            switch target {
             case .home:
-                dashboard = try await api.fetch("/dashboard")
-                if let dashboard {
-                    SharedSchedule.save(dashboard.nextLessons)
-                    await live.update(dashboard.nextLessons)
-                    if let week: TimetableResponse = try? await api.fetch("/timetable?days=7") {
-                        SharedSchedule.save(week.lessons)
-                        await live.update(week.lessons)
-                    }
+                let dayKey = ClassicDates.key(homeDay)
+                let dash: DashboardResponse = try await api.fetch("/dashboard")
+                guard !Task.isCancelled else { return }
+                snapshot.dashboard = dash
+                if let grades: GradesResponse = try? await api.fetch("/grades"), !Task.isCancelled {
+                    snapshot.grades = grades
                 }
-            case .grades: grades = try await api.fetch("/grades")
+                if let schedule: TimetableResponse = try? await api.fetch("/timetable?days=7&date=" + dayKey), !Task.isCancelled {
+                    for (day, rows) in Dictionary(grouping: schedule.lessons, by: { String($0.start.prefix(10)) }) {
+                        snapshot.schedules[day] = rows
+                    }
+                    SharedSchedule.save(schedule.lessons)
+                    await live.update(schedule.lessons)
+                }
+                if let homework: HomeworkResponse = try? await api.fetch("/homework"), !Task.isCancelled {
+                    library.mergePronote(homework.homework)
+                }
             case .timetable:
-                let result: TimetableResponse = try await api.fetch("/timetable?days=7")
-                lessons = result.lessons
-                SharedSchedule.save(lessons)
-                    await live.update(lessons)
-            case .alerts:
-                let result: NotificationsResponse = try await api.fetch("/notifications")
-                alerts = result.notifications
-            case .settings: break
-            }
-        } catch { message = error.localizedDescription }
-    }
-}
-
-private struct NavigationGlass: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: .rect(cornerRadius: 28))
-        } else {
-            content.background(.regularMaterial, in: Capsule())
-        }
-    }
-}
-
-struct LessonRow: View {
-    let lesson: LessonItem
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: lesson.cancelled ? "xmark.circle.fill" : "book.fill")
-                .font(.title3)
-                .frame(width: 38, height: 38)
-                .background(.white.opacity(0.18), in: Circle())
-            VStack(alignment: .leading, spacing: 3) {
-                Text(lesson.subject).font(.headline).strikethrough(lesson.cancelled)
-                Text("\(lesson.room.isEmpty ? "Salle à préciser" : lesson.room) · \(lesson.teacher.isEmpty ? "Prof à préciser" : lesson.teacher)")
-                    .font(.subheadline)
-                Text(lesson.start.replacingOccurrences(of: "T", with: " ").prefix(16))
-                    .font(.caption.weight(.semibold))
-            }
-            Spacer(minLength: 0)
-        }
-    }
-}
-
-private struct AppearanceSettings: View {
-    @EnvironmentObject private var appearance: AppearanceStore
-    @EnvironmentObject private var api: APIClient
-    @Binding var showAccount: Bool
-    @State private var iconMessage: String?
-    @State private var chosenColor: Color = .cyan
-    @State private var wallpaperPhoto: PhotosPickerItem?
-    @State private var appearanceMessage: String?
-    @State private var preferences = ["grades": true, "averages": true, "timetable": true]
-    var body: some View {
-        GlassPanel {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Apparence").font(.title2.bold())
-                ForEach(AppTheme.allCases) { theme in
-                    Button {
-                        withAnimation(appearance.animations ? .easeInOut(duration: 0.3) : nil) { appearance.theme = theme }
-                    } label: {
-                        HStack {
-                            Circle().fill(theme.accent.gradient).frame(width: 24, height: 24)
-                            Text(theme.title).font(.headline)
-                            Spacer()
-                            if appearance.theme == theme { Image(systemName: "checkmark.circle.fill") }
-                        }
-                    }.buttonStyle(.plain)
+                let dayKey = ClassicDates.key(timetableDay)
+                let response: TimetableResponse = try await api.fetch("/timetable?days=1&date=" + dayKey)
+                guard !Task.isCancelled else { return }
+                snapshot.schedules[dayKey] = response.lessons.filter { String($0.start.prefix(10)) == dayKey }
+            case .grades, .report, .bulletin, .classBulletin, .skills, .carnet:
+                let suffix = selectedPeriod.isEmpty ? "" : "?period=" + (selectedPeriod.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")
+                let response: GradesResponse = try await api.fetch("/grades" + suffix)
+                guard !Task.isCancelled else { return }
+                let old = snapshot.grades
+                let merged = response.periods.map { p -> PeriodItem in
+                    if p.grades.isEmpty, p.averages.isEmpty, p.overallAverage.isEmpty,
+                       let saved = old?.periods.first(where: { $0.id == p.id }) { return saved }
+                    return p
                 }
-                ColorPicker("Couleur personnalisée", selection: $chosenColor)
-                    .onChange(of: chosenColor) { appearance.customAccent = $0 }
-                Button("Couleur du thème") { appearance.customAccent = nil }
-                PhotosPicker(selection: $wallpaperPhoto, matching: .images) {
-                    Label("Choisir un fond personnel", systemImage: "photo")
-                }
-                .onChange(of: wallpaperPhoto) { item in
-                    Task {
-                        do {
-                            if let data = try await item?.loadTransferable(type: Data.self) {
-                                try appearance.setWallpaper(data)
-                            }
-                        } catch { appearanceMessage = error.localizedDescription }
-                    }
-                }
-                if appearance.wallpaper != nil {
-                    Button("Rétablir le fond du thème") { try? appearance.setWallpaper(nil) }
-                }
-                Toggle("Animations", isOn: $appearance.animations)
-                if let appearanceMessage { Text(appearanceMessage).font(.footnote) }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-        GlassPanel {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Icône de l’app").font(.title2.bold())
-                ForEach(["Aero", "Royal", "Nuit"], id: \.self) { name in
-                    Button(name) {
-                        let icon = name == "Aero" ? nil : name
-                        UIApplication.shared.setAlternateIconName(icon) { error in
-                            DispatchQueue.main.async { iconMessage = error?.localizedDescription ?? "Icône modifiée." }
+                snapshot.grades = GradesResponse(currentPeriod: response.currentPeriod, periods: merged)
+                if page == target, target == .report || target == .bulletin || target == .skills || target == .carnet {
+                    let id = selectedPeriod.isEmpty
+                        ? (response.periods.first { $0.name == response.currentPeriod }?.id ?? "") : selectedPeriod
+                    if !id.isEmpty {
+                        let path = "?period=" + (id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")
+                        if target == .carnet {
+                            let data: SchoolCarnet = try await api.fetch("/carnet" + path)
+                            carnets[id] = data
+                        } else {
+                            let data: SchoolReport = try await api.fetch("/report" + path)
+                            reports[id] = data
                         }
                     }
                 }
-                if let iconMessage { Text(iconMessage).font(.footnote) }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-        GlassPanel {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Compte").font(.title2.bold())
-                Button("Configurer Pronote") { showAccount = true }.buttonStyle(GlossButtonStyle())
-                Button("Autoriser les alertes sur iOS") { Task { await api.requestLocalPermission() } }
-                ForEach(["grades", "averages", "timetable"], id: \.self) { key in
-                    let title = ["grades": "Nouvelles notes", "averages": "Moyennes", "timetable": "Changements de cours"][key] ?? key
-                    Toggle(title, isOn: Binding(
-                        get: { preferences[key] ?? true },
-                        set: { value in
-                            preferences[key] = value
-                            Task { await api.updatePreferences(preferences) }
-                        }
-                    ))
-                }
-                Toggle("Notifications push APNs", isOn: Binding(
-                    get: { api.pushEnabled },
-                    set: { enabled in Task { await api.setPushEnabled(enabled) } }
-                ))
-                Text("Les push nécessitent un serveur APNs configuré et un certificat autorisant cette capacité.")
-                    .font(.footnote)
-                if let status = api.pushStatus { Text(status).font(.footnote) }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .task {
-            if let stored: [String: Bool] = try? await api.fetch("/notifications/preferences") {
-                preferences = stored
+            case .homework:
+                let response: HomeworkResponse = try await api.fetch("/homework")
+                guard !Task.isCancelled else { return }
+                library.mergePronote(response.homework)
+            default: return
+            }
+            lastFetch[key] = .now
+            save()
+        } catch {
+            if !Task.isCancelled && target == page {
+                self.error = "Actualisation indisponible. Les données déjà chargées restent affichées."
+                save()
             }
         }
     }
+}
+
+struct HomeworkResponse: Codable {
+    let homework: [HomeworkItem]
 }

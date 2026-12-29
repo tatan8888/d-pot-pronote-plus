@@ -84,6 +84,12 @@ final class APIClient: ObservableObject {
         !apiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     var hasAccount: Bool { useServer ? hasServerConfiguration : NativePronote.shared.hasAccount }
+    var cacheIdentifier: String? {
+        if useServer {
+            return hasServerConfiguration ? ClassicDiskCache.digest(serverURL + "|" + apiToken) : nil
+        }
+        return NativePronote.shared.cacheIdentifier
+    }
 
     private func makeRequest(path: String, method: String = "GET", body: Data? = nil) throws -> URLRequest {
         guard hasServerConfiguration else {
@@ -267,6 +273,8 @@ final class APIClient: ObservableObject {
     }
 
     func disconnect() async {
+        if let cacheIdentifier { ClassicDiskCache.clear(cacheIdentifier) }
+        SharedHomework.clear()
         if pushEnabled { await setPushEnabled(false) }
         if !useServer { NativePronote.shared.disconnect() }
         await ScheduleLiveController.shared.stop()

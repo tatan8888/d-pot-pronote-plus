@@ -1,0 +1,187 @@
+import SwiftUI
+import UIKit
+
+struct ClassicPreferences: Codable {
+    var header = "#008779"
+    var background = "#292A2A"
+    var surface = "#1E1F1F"
+    var accent = "#C5F1EC"
+    var border = "#008779"
+    var radius = 4.0
+    var borderWidth = 1.0
+    var glass = false
+    var opacity = 0.85
+    var blur = 12.0
+    var animations = true
+    var charts = false
+    var compact = false
+    var textSize = 17.0
+    var wallpaper = false
+    var personalWallpaper = false
+    var subjectColors: [String: String] = [:]
+    var preset = "Classique"
+}
+
+@MainActor
+final class ClassicStyle: ObservableObject {
+    @Published var preferences: ClassicPreferences {
+        didSet {
+            if let data = try? JSONEncoder().encode(preferences) {
+                UserDefaults.standard.set(data, forKey: "classic.preferences")
+            }
+        }
+    }
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: "classic.preferences"),
+           let saved = try? JSONDecoder().decode(ClassicPreferences.self, from: data) {
+            preferences = saved
+        } else {
+            preferences = ClassicPreferences()
+        }
+    }
+
+    func apply(_ preset: String) {
+        var p = ClassicPreferences()
+        p.preset = preset
+        p.charts = preferences.charts
+        p.compact = preferences.compact
+        p.animations = preferences.animations
+        p.textSize = preferences.textSize
+        p.subjectColors = preferences.subjectColors
+        switch preset {
+        case "Liquid Glass":
+            p.header = "#147E94"; p.background = "#122B40"; p.surface = "#244055"
+            p.border = "#72C9D8"; p.accent = "#D2F5FF"; p.radius = 22; p.glass = true
+        case "Frutiger Aero":
+            p.header = "#007F9B"; p.background = "#075887"; p.surface = "#164766"
+            p.border = "#82DBE9"; p.accent = "#D2F9FF"; p.radius = 18
+            p.glass = true; p.wallpaper = true
+        case "Royal":
+            p.header = "#A90920"; p.background = "#151515"; p.surface = "#242124"
+            p.border = "#E5374C"; p.accent = "#FFCDD2"; p.radius = 2
+        case "Clair":
+            p.header = "#008779"; p.background = "#E8EEEE"; p.surface = "#FFFFFF"
+            p.accent = "#00665E"; p.border = "#008779"; p.radius = 5
+        default: break
+        }
+        preferences = p
+    }
+
+    var header: Color { Color(hex: preferences.header) }
+    var background: Color { Color(hex: preferences.background) }
+    var surface: Color { Color(hex: preferences.surface) }
+    var accent: Color { Color(hex: preferences.accent) }
+    var border: Color { Color(hex: preferences.border) }
+    var ink: Color { Color(hex: preferences.surface).isLight ? .black : .white }
+    var muted: Color { ink.opacity(0.68) }
+    var radius: CGFloat { CGFloat(preferences.radius) }
+    var fontSize: CGFloat { CGFloat(preferences.textSize) }
+    var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
+    func subjectColor(_ subject: String) -> Color {
+        if let custom = preferences.subjectColors[subject] { return Color(hex: custom) }
+        let palette = ["#D4BC7E", "#469EDB", "#F36972", "#A9DFFF", "#A6A175", "#48B86B", "#DF8055", "#9B86DB"]
+        let hash = subject.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fffffff }
+        return Color(hex: palette[hash % palette.count])
+    }
+}
+
+extension Color {
+    init(hex: String) {
+        let n = UInt32(hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) ?? 0
+        self.init(red: Double((n >> 16) & 255) / 255, green: Double((n >> 8) & 255) / 255, blue: Double(n & 255) / 255)
+    }
+    var isLight: Bool {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return r * 0.299 + g * 0.587 + b * 0.114 > 0.62
+    }
+    var hexString: String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(format: "#%02X%02X%02X", Int(r * 255), Int(g * 255), Int(b * 255))
+    }
+}
+
+struct ClassicBackground: View {
+    @EnvironmentObject var style: ClassicStyle
+    @EnvironmentObject var appearance: AppearanceStore
+    var body: some View {
+        ZStack {
+            style.background
+            if style.preferences.wallpaper {
+                GeometryReader { geo in
+                    Group {
+                        if style.preferences.personalWallpaper, let image = appearance.wallpaper {
+                            Image(uiImage: image).resizable().scaledToFill()
+                        } else {
+                            Image("AeroLandscape").resizable().scaledToFill()
+                        }
+                    }
+                        .frame(width: geo.size.width, height: geo.size.height).clipped()
+                        .blur(radius: CGFloat(style.preferences.blur) / 2)
+                }
+                .overlay(.black.opacity(0.24))
+            }
+        }.ignoresSafeArea().allowsHitTesting(false)
+    }
+}
+
+struct ClassicSurface: ViewModifier {
+    @EnvironmentObject var style: ClassicStyle
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if style.preferences.glass {
+                    if #available(iOS 26.0, *) {
+                        style.shape.fill(style.surface.opacity(style.preferences.opacity))
+                            .glassEffect(.regular, in: .rect(cornerRadius: style.radius))
+                    } else {
+                        style.shape.fill(.regularMaterial)
+                            .overlay(style.shape.fill(style.surface.opacity(style.preferences.opacity)))
+                    }
+                } else {
+                    style.shape.fill(style.surface)
+                }
+            }
+            .foregroundStyle(style.ink)
+    }
+}
+
+struct ClassicDivider: View {
+    @EnvironmentObject var style: ClassicStyle
+    var body: some View { Rectangle().fill(style.ink.opacity(0.18)).frame(height: 1) }
+}
+
+struct SubjectStripe: View {
+    @EnvironmentObject var style: ClassicStyle
+    let subject: String
+    var body: some View {
+        RoundedRectangle(cornerRadius: min(4, style.radius))
+            .fill(style.subjectColor(subject)).frame(width: 6)
+            .accessibilityHidden(true)
+    }
+}
+
+struct PeriodSelector: View {
+    @EnvironmentObject var style: ClassicStyle
+    let title: String
+    let previous: () -> Void
+    let next: () -> Void
+    var canPrevious = true
+    var canNext = true
+    var body: some View {
+        HStack {
+            Button(action: previous) { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                .disabled(!canPrevious).accessibilityLabel("Précédent")
+            Spacer(minLength: 0)
+            Text(title).font(.system(size: style.fontSize, weight: .semibold)).lineLimit(1)
+            Spacer(minLength: 0)
+            Button(action: next) { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
+                .disabled(!canNext).accessibilityLabel("Suivant")
+        }
+        .foregroundStyle(style.ink)
+        .overlay(style.shape.strokeBorder(style.border, lineWidth: style.preferences.borderWidth))
+        .padding(.horizontal, 8)
+    }
+}

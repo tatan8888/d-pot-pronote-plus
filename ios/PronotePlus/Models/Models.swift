@@ -60,6 +60,7 @@ struct PeriodItem: Codable, Identifiable {
 struct GradeItem: Codable, Identifiable {
     let id: String
     let subject: String
+    let title: String?
     let grade: String
     let gradeNum: Double?
     let outOf: String
@@ -70,7 +71,7 @@ struct GradeItem: Codable, Identifiable {
     let date: String
 
     enum CodingKeys: String, CodingKey {
-        case id, subject, grade, coefficient, average, comment, date
+        case id, subject, title, grade, coefficient, average, comment, date
         case gradeNum = "grade_num"
         case outOf = "out_of"
         case outOfNum = "out_of_num"
@@ -83,9 +84,10 @@ struct SubjectAverageItem: Codable, Identifiable {
     let student: String
     let studentNum: Double?
     let classAverage: String
+    let appreciation: String?
 
     enum CodingKeys: String, CodingKey {
-        case subject, student
+        case subject, student, appreciation
         case studentNum = "student_num"
         case classAverage = "class_average"
     }
@@ -116,6 +118,35 @@ struct HomeworkItem: Codable, Identifiable {
 
 struct NotificationsResponse: Codable {
     let notifications: [NotificationItem]
+}
+
+struct SchoolReport: Codable {
+    let available: Bool
+    let subjects: [ReportSubject]
+    let comments: [String]
+}
+
+struct ReportSubject: Codable, Identifiable {
+    let id: String
+    let name: String
+    let teachers: [String]
+    let comments: [String]
+    let average: String
+    let classAverage: String
+}
+
+struct SchoolCarnet: Codable {
+    let events: [SchoolEvent]
+}
+
+struct SchoolEvent: Codable, Identifiable {
+    let id: String
+    let kind: String
+    let start: String
+    let end: String
+    let reasons: [String]
+    let justified: Bool
+    let hours: String
 }
 
 struct NotificationItem: Codable, Identifiable {
