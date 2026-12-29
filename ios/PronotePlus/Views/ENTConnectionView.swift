@@ -158,6 +158,15 @@ struct ENTConnectionView: View {
                 }.padding(8)
             }
         }
+        .task(id: portalURL) {
+            guard destination != .home else { return }
+            // Look for the destination after the user finishes signing in.
+            for delay in [1, 2, 4, 8] + Array(repeating: 8, count: 30) {
+                try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                if await browser.open(destination) { return }
+            }
+        }
     }
 
     private var browserActions: some View {

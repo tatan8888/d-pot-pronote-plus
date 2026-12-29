@@ -70,7 +70,7 @@ enum ENTService {
 
         // Use the links the portal exposes in its own navigation.
         let script = #"""
-        const links = Array.from(document.querySelectorAll('nav a[href], [role="navigation"] a[href], header a[href], aside a[href]'));
+        const links = Array.from(document.querySelectorAll('a[href]'));
         const normalized = value => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
         const matching = links.find(link => [link.textContent, link.getAttribute('aria-label'), link.title]
             .some(text => normalized(text) === label));
