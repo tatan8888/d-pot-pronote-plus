@@ -125,8 +125,10 @@ struct AccountConnectionView: View {
                 if api.hasAccount {
                     Section {
                         Button("Déconnecter ce compte", role: .destructive) {
-                            api.disconnect()
-                            message = "Compte déconnecté de cet iPhone."
+                            Task {
+                                await api.disconnect()
+                                message = "Compte déconnecté de cet iPhone."
+                            }
                         }
                     }
                 }

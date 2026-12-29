@@ -1,54 +1,35 @@
 # Pronote+
 
-Application SwiftUI pour iPhone et serveur personnel Python utilisant la bibliothèque non officielle [pronotepy](https://github.com/bain3/pronotepy). Le serveur récupère les données de votre compte et détecte les changements. L’application affiche les notes, les cours, les devoirs et l’historique des alertes.
+Application iPhone indépendante du Redmi pour la connexion directe à Pronote. Le client natif utilise le protocole non officiel de Pronote. Il s’appuie sur la documentation publique de [pronotepy](https://github.com/bain3/pronotepy) et de son [protocole](https://github.com/bain3/pronotepy/blob/master/PRONOTE%20protocol.md).
 
-## Installer sur iOS 26.1 avec Ksign
+## Installation
 
-1. Ouvrir [les exécutions GitHub Actions](https://github.com/tatan8888/d-pot-pronote-plus/actions/workflows/build-ipa.yml) et choisir une exécution réussie de **Build iOS IPA for Ksign**.
-2. Télécharger l’artefact **PronotePlus-Ksign**, décompresser le ZIP dans Fichiers et récupérer `PronotePlus-unsigned.ipa`.
-3. Importer cette IPA dans Ksign, signer avec un certificat et un profil valides pour cet iPhone, puis lancer l’installation. Si iOS le demande, vérifier le développeur dans Réglages > Général > VPN et gestion de l’appareil.
+Télécharger l’artefact **PronotePlus-Ksign** dans la dernière compilation réussie de [GitHub Actions](https://github.com/tatan8888/d-pot-pronote-plus/actions/workflows/build-ipa.yml), puis extraire `PronotePlus-Ksign.ipa`. Importer l’IPA dans Ksign et la signer avec un profil autorisé pour l’iPhone.
 
-L’IPA est fournie sans signature pour permettre à Ksign de la signer. Un certificat valide et une méthode d’installation compatible restent nécessaires. Le précédent artefact contenait un profil limité à un seul appareil. Son installation sur un autre appareil pouvait échouer. La cause exacte sur votre iPhone reste à vérifier.
+L’app et son extension utilisent le groupe `group.com.pronoteplus.app` pour partager les cours. Le profil de signature doit autoriser ce groupe et l’identifiant de l’extension. Si Ksign modifie les identifiants, il faut adapter le groupe et les profils en conséquence. Une signature sans cette capacité peut empêcher le widget de fonctionner. L’IPA est pré-signée localement sans certificat Apple pour conserver les capacités à re-signer.
 
-## Démarrer le serveur sur Android
+## Connexion
 
-Une installation guidée est disponible dans `tools/install_termux.sh`. Sur le Redmi, placer ce script et l’archive du serveur dans Téléchargements sous les noms `install_termux.sh` et `PronotePlus-backend-8765.zip`. Dans une nouvelle session Termux, lancer `termux-setup-storage`, autoriser le stockage, puis `bash ~/storage/downloads/install_termux.sh`. Le script installe les dépendances dans un environnement séparé, crée une clé privée et démarre le serveur sur le port 8765. Il conserve un fichier `.env` existant.
+Dans **Réglages → Configurer Pronote**, choisir le QR Pronote, l’adresse HTTPS de l’espace élève avec les identifiants Pronote, ou l’ENT. Le QR et son PIN sont traités sur l’iPhone. Les données de connexion sont conservées dans le trousseau. Un QR expiré ou déjà utilisé doit être régénéré.
 
-Télécharger l’artefact **PronotePlus-Android** de la même exécution et extraire le ZIP extérieur puis `PronotePlus-backend.zip` dans le stockage privé de Termux. Une copie des sources se trouve aussi dans `backend/`.
+Pour l’ENT, ouvrir le portail officiel dans le navigateur intégré, se connecter puis ouvrir Pronote. La compatibilité dépend du système d’authentification de l’établissement. Certaines connexions SSO peuvent nécessiter un nouveau passage par le portail. Les codes privés propres à Flashring ne disposent pas d’un échange documenté avec cette app. Un lien direct Pronote ou un QR Pronote reste utilisable.
 
-Dans Termux, depuis le dossier extrait, installer Python et les dépendances.
+Le serveur Android reste une option dans les méthodes de connexion. Il n’est pas nécessaire pour les modes directs.
 
-```bash
-pkg update
-pkg install python python-cryptography unzip
-python -m pip install -r requirements.txt
-cp .env.example .env
-python -c 'import secrets; print(secrets.token_urlsafe(32))'
-```
+## Écran verrouillé et notifications
 
-Modifier `.env` pour mettre la valeur aléatoire dans `API_TOKEN`. Garder cette valeur privée. Si une dépendance exige une compilation, installer les outils demandés par Termux ou utiliser une version Python compatible.
+Après connexion, autoriser les notifications dans les réglages de l’app. Les alertes locales sont produites quand l’app actualise les données. iOS décide des horaires d’actualisation en arrière-plan et peut les retarder.
 
-```bash
-uvicorn app.main:app --host 0.0.0.0 --port 8765
-```
+Ajouter **Prochains cours** à l’écran verrouillé depuis le menu de personnalisation de l’iPhone. L’activité en direct se lance depuis l’accueil. Les données du widget proviennent de la dernière synchronisation. Une activité devient périmée à la fin du cours si l’app ne peut pas la mettre à jour.
 
-Ne pas exposer ce port sur Internet. Installer Tailscale sur les deux appareils avec le même réseau privé et vérifier que l’iPhone peut joindre l’adresse Tailscale du Redmi. Le serveur doit rester en fonctionnement. Android peut suspendre Termux en arrière-plan.
+Pour des notifications push APNs, lancer manuellement le workflow avec `enable_push` activé. Utiliser un profil Apple autorisant les notifications push et un serveur personnel configuré avec une clé APNs, le bon identifiant d’application et `APNS_USE_SANDBOX=false` pour la production. Activer ensuite le mode serveur et les push dans les réglages. La clé APNs reste sur le serveur. Apple exige un profil adapté et un serveur émetteur pour ce mode.
 
-## Connecter l’application
+## Apparence
 
-Dans les réglages de Pronote+, saisir l’URL `http://ADRESSE_TAILSCALE_DU_REDMi:8765` et le même `API_TOKEN`. Tester le serveur. Dans Pronote, générer un QR de connexion et son PIN. Scanner le QR depuis un autre écran ou sélectionner une capture dans Photos, puis saisir le PIN. Les données de connexion Pronote sont conservées sur le serveur dans `data/credentials.json`. Ne pas partager ce fichier ni le publier.
+Les réglages proposent Frutiger Aero, Royal et Nuit polaire, une couleur personnalisée, un fond depuis Photos, les animations et trois icônes. Les icônes alternatives sont soumises aux possibilités de la signature.
 
-## Alertes
+## Vérifications
 
-Le serveur vérifie Pronote toutes les 300 secondes par défaut et conserve les changements dans SQLite. L’app consulte cet historique au premier plan et peut demander une actualisation en arrière-plan. Autoriser les notifications dans iOS. Le système décide quand exécuter les actualisations en arrière-plan. Les alertes peuvent donc être retardées, notamment si l’app a été fermée de force.
+Le workflow compile l’app et son extension, vérifie la structure de l’IPA et exécute un contrôle du protocole sur le compte de démonstration public. Un échec du site de démonstration ne bloque pas la compilation. La connexion à un établissement et l’installation doivent être testées sur un iPhone compatible.
 
-Les notifications push APNs immédiates nécessitent un identifiant d’application et un profil autorisant la capacité push, ainsi qu’une clé APNs côté serveur. Une signature Ksign ordinaire ne garantit pas cette capacité. Cette version utilise les notifications locales et ne demande pas de jeton APNs.
-
-## Développement
-
-```bash
-cd backend
-python -m pytest -q
-```
-
-La compilation iOS est réalisée sur macOS par GitHub Actions avec XcodeGen. Un test sur iPhone reste nécessaire pour confirmer la signature, l’installation et la connexion à votre établissement.
+Les tests du serveur facultatif se lancent depuis `backend` avec `python -m pytest -q`.

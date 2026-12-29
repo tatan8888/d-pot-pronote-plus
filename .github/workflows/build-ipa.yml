@@ -35,6 +35,11 @@ jobs:
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/derived" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Check protocol against public Pronote demo
+        continue-on-error: true
+        run: |
+          xcrun swiftc -parse-as-library ios/PronotePlus/Services/PronoteWire.swift ios/Tests/ProtocolProbe.swift -lz -o "$RUNNER_TEMP/protocol-probe"
+          python3 -c 'import subprocess,os; subprocess.run([os.environ["RUNNER_TEMP"]+"/protocol-probe"], check=True, timeout=90)'
       - name: Package IPA
         env:
           ENABLE_PUSH: ${{ inputs.enable_push || false }}

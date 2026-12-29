@@ -114,7 +114,7 @@ final class PronoteWire {
     private func request(_ url: URL, body: [String: Any]? = nil) async throws -> Data {
         guard url.scheme?.lowercased() == "https" else { throw PronoteFailure("Pronote doit utiliser HTTPS.") }
         var request = URLRequest(url: url)
-        request.setValue("iPhone", forHTTPHeaderField: "User-Agent")
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -176,7 +176,7 @@ final class PronoteWire {
         } else if encrypted {
             encoded = WireCrypto.hex(try WireCrypto.aes(json, key: key, iv: iv, encrypt: true)).uppercased()
         }
-        let order = WireCrypto.hex(try WireCrypto.aes(Data(String(number).utf8), key: key, iv: iv))
+        let order = WireCrypto.hex(try WireCrypto.aes(Data(String(number).utf8), key: key, iv: iv, encrypt: true))
         let url = root.appendingPathComponent("appelfonction").appendingPathComponent(a)
             .appendingPathComponent(h).appendingPathComponent(order)
         let response = try await request(url, body: ["session": sessionNumber, "no": order, "id": name, "dataSec": encoded])
@@ -217,7 +217,7 @@ final class PronoteWire {
         let hash = SHA256.hash(data: Data(hashInput.utf8))
             .map { String(format: "%02X", $0) }.joined()
         let authKey = WireCrypto.md5(Data((ent ? hash : user + hash).utf8))
-        let encryptedChallenge = WireCrypto.hex(try WireCrypto.aes(Data(challenge.utf8), key: authKey, iv: iv))
+        let encryptedChallenge = WireCrypto.hex(try WireCrypto.aes(Data(challenge.utf8), key: authKey, iv: iv, encrypt: true))
         let auth = try await post("Authentification", data: ["connexion": 0, "challenge": encryptedChallenge, "espace": space])
         guard let cipher = auth["cle"] as? String else { throw PronoteFailure("Identifiants ou QR refusés.") }
         let decrypted = try WireCrypto.aes(WireCrypto.unhex(cipher), key: authKey, iv: iv, encrypt: false)

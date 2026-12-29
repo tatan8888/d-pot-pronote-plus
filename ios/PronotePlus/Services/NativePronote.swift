@@ -175,7 +175,8 @@ final class NativePronote {
         CredentialVault.delete()
         wire = nil
         invalidate()
-        for key in ["native.snapshots", "native.alerts", "native.alertSequence"] {
+        for key in ["native.snapshots", "native.alerts", "native.alertSequence", "native.lessonDetails",
+                    "native.horizon", "notification_cursor_"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         SharedSchedule.clear()
@@ -309,39 +310,62 @@ final class NativePronote {
         let defaults = UserDefaults.standard
         var snapshot: [String: String] = [:]
         var descriptions: [String: (String, String, String)] = [:]
+        var occurrences: [String: Int] = [:]
+        var lessonDetails: [String: [String: String]] = [:]
+        func stable(_ fields: [String]) -> String {
+            let digest = SHA256.hash(data: Data(fields.joined(separator: "\u{1f}").utf8))
+            return digest.map { String(format: "%02x", $0) }.joined()
+        }
         for period in list(grades["periods"]) {
             for g in list(period["grades"]) {
-                let id = "grade:" + text(g["id"])
+                let base = stable([text(period["name"]), text(g["subject"]), text(g["date"]),
+                                   text(g["out_of"]), text(g["coefficient"])])
+                let count = occurrences[base, default: 0]
+                occurrences[base] = count + 1
+                let id = "grade:" + base + ":\(count)"
                 snapshot[id] = text(g["grade"]) + "/" + text(g["out_of"])
                 descriptions[id] = ("grades", "Note en " + text(g["subject"]), snapshot[id] ?? "")
             }
             for a in list(period["averages"]) {
-                let id = "average:" + text(period["id"]) + ":" + text(a["subject"])
+                let id = "average:" + stable([text(period["name"]), text(a["subject"])])
                 snapshot[id] = text(a["student"])
                 descriptions[id] = ("averages", "Moyenne en " + text(a["subject"]), snapshot[id] ?? "")
             }
         }
         for l in lessons {
-            let id = "lesson:" + text(l["id"])
+            let id = "lesson:" + stable([text(l["subject"]), text(l["start"])])
+            lessonDetails[id] = ["subject": text(l["subject"]), "start": text(l["start"])]
             snapshot[id] = [text(l["start"]), text(l["room"]), text(l["teacher"]), text(l["cancelled"])].joined(separator: "|")
             descriptions[id] = ("timetable", "Cours modifié · " + text(l["subject"]),
                                 text(l["cancelled"]) == "1" ? "Cours annulé" : text(l["room"]) + " · " + text(l["start"]))
         }
         let old = defaults.dictionary(forKey: "native.snapshots") as? [String: String]
+        let previousHorizon = defaults.string(forKey: "native.horizon") ?? ""
+        let previousLessons = defaults.dictionary(forKey: "native.lessonDetails") as? [String: [String: String]] ?? [:]
         var alerts = defaults.array(forKey: "native.alerts") as? [[String: Any]] ?? []
         var sequence = defaults.integer(forKey: "native.alertSequence")
         if let old {
             for (id, value) in snapshot.sorted(by: { $0.key < $1.key }) {
-                let changed = old[id].map { $0 != value } ?? id.hasPrefix("grade:")
+                let newLesson = lessonDetails[id].map { ($0["start"] ?? "") < previousHorizon } ?? false
+                let changed = old[id].map { $0 != value } ?? (id.hasPrefix("grade:") || newLesson)
                 guard changed, let detail = descriptions[id] else { continue }
                 sequence += 1
                 alerts.insert(["id": sequence, "category": detail.0, "title": detail.1, "body": detail.2,
                                "created_at": ISO8601DateFormatter().string(from: .now), "is_read": false], at: 0)
             }
+            for (id, lesson) in previousLessons where lessonDetails[id] == nil {
+                let start = lesson["start"] ?? ""
+                guard start > iso(.now), start < previousHorizon else { continue }
+                sequence += 1
+                alerts.insert(["id": sequence, "category": "timetable", "title": "Cours retiré · " + (lesson["subject"] ?? "Cours"),
+                               "body": start, "created_at": ISO8601DateFormatter().string(from: .now), "is_read": false], at: 0)
+            }
         }
         defaults.set(snapshot, forKey: "native.snapshots")
         defaults.set(Array(alerts.prefix(100)), forKey: "native.alerts")
         defaults.set(sequence, forKey: "native.alertSequence")
+        defaults.set(lessonDetails, forKey: "native.lessonDetails")
+        defaults.set(iso(Calendar.current.date(byAdding: .day, value: 6, to: .now)), forKey: "native.horizon")
     }
 
     func response(_ path: String) async throws -> Data {
@@ -381,6 +405,11 @@ final class NativePronote {
             case "/notifications":
                 let g = try await grades(w)
                 let l = try await lessons(w, days: 7)
+                if let data = try? JSONSerialization.data(withJSONObject: l),
+                   let schedule = try? JSONDecoder().decode([LessonItem].self, from: data) {
+                    SharedSchedule.save(schedule)
+                    await ScheduleLiveController.shared.update(schedule)
+                }
                 syncAlerts(grades: g, lessons: l)
                 let prefs = UserDefaults.standard.dictionary(forKey: "native.preferences") as? [String: Bool] ?? [:]
                 let alerts = (UserDefaults.standard.array(forKey: "native.alerts") as? [[String: Any]] ?? [])

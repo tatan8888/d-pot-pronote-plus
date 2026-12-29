@@ -188,11 +188,20 @@ final class APIClient: ObservableObject {
                 return
             }
             pushStatus = "Notifications push enregistrées sur le serveur."
+            UserDefaults.standard.set(token, forKey: "notifications.deviceToken")
         } catch { pushStatus = "Impossible d’enregistrer le jeton sur le serveur." }
     }
 
     func setPushEnabled(_ enabled: Bool) async {
         guard enabled else {
+            if useServer, let token = UserDefaults.standard.string(forKey: "notifications.deviceToken"),
+               let body = try? JSONSerialization.data(withJSONObject: ["device_token": token]),
+               let req = try? makeRequest(path: "/devices/unregister", method: "POST", body: body) {
+                if let (_, response) = try? await URLSession.shared.data(for: req),
+                   (response as? HTTPURLResponse)?.statusCode == 200 {
+                    UserDefaults.standard.removeObject(forKey: "notifications.deviceToken")
+                }
+            }
             pushEnabled = false
             UIApplication.shared.unregisterForRemoteNotifications()
             pushStatus = "Notifications push désactivées."
@@ -228,24 +237,39 @@ final class APIClient: ObservableObject {
 
     func loginWithPassword(url: String, username: String, password: String, accountPIN: String? = nil) async throws {
         try await NativePronote.shared.connectPassword(url: url, username: username, password: password, accountPIN: accountPIN)
+        if pushEnabled { await setPushEnabled(false) }
         useServer = false
         await checkStatus()
+        await requestLocalPermission()
     }
 
     func loginDirectQR(_ json: String, pin: String, accountPIN: String? = nil) async throws {
         try await NativePronote.shared.connectQR(json, pin: pin, accountPIN: accountPIN)
+        if pushEnabled { await setPushEnabled(false) }
         useServer = false
         await checkStatus()
+        await requestLocalPermission()
     }
 
     func loginENT(url: String) async throws {
         try await NativePronote.shared.connectENT(url: url)
+        if pushEnabled { await setPushEnabled(false) }
         useServer = false
         await checkStatus()
+        await requestLocalPermission()
     }
 
-    func disconnect() {
+    func requestLocalPermission() async {
+        do {
+            let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            pushStatus = allowed ? "Alertes autorisées." : "Autorise les notifications dans les réglages iOS."
+        } catch { pushStatus = error.localizedDescription }
+    }
+
+    func disconnect() async {
+        if pushEnabled { await setPushEnabled(false) }
         if !useServer { NativePronote.shared.disconnect() }
+        await ScheduleLiveController.shared.stop()
         isConnected = false
         studentName = ""
         lastError = nil

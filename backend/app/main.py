@@ -14,6 +14,7 @@ from .database import (
     list_notifications,
     mark_notifications_read,
     register_device_token,
+    remove_device_token,
     update_preferences,
 )
 from .poller import poller_loop
@@ -196,3 +197,9 @@ def update_notifications_preferences(body: PreferencesUpdateRequest) -> dict[str
 def register_device(body: DeviceTokenRequest) -> dict[str, str]:
     register_device_token(body.device_token)
     return {"status": "registered"}
+
+
+@app.post("/devices/unregister", dependencies=[Depends(verify_token)])
+def unregister_device(body: DeviceTokenRequest) -> dict[str, str]:
+    remove_device_token(body.device_token)
+    return {"status": "unregistered"}

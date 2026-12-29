@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
 enum AppTheme: String, CaseIterable, Identifiable {
     case aero, royal, midnight
@@ -39,12 +40,41 @@ final class AppearanceStore: ObservableObject {
     @Published var animations: Bool {
         didSet { UserDefaults.standard.set(animations, forKey: "appearance.animations") }
     }
+    @Published private(set) var wallpaper: UIImage?
     var accent: Color { customAccent ?? theme.accent }
+
+    private static var wallpaperURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("appearance-wallpaper.jpg")
+    }
+
+    func setWallpaper(_ data: Data?) throws {
+        let url = Self.wallpaperURL
+        guard let data else {
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            wallpaper = nil
+            return
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1800
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.88) else {
+            throw PronoteFailure("Image de fond invalide.")
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try jpeg.write(to: url, options: [.atomic, .completeFileProtection])
+        wallpaper = UIImage(cgImage: image)
+    }
 
     init() {
         let d = UserDefaults.standard
         theme = AppTheme(rawValue: d.string(forKey: "appearance.theme") ?? "") ?? .aero
         animations = d.object(forKey: "appearance.animations") as? Bool ?? true
+        wallpaper = UIImage(contentsOfFile: Self.wallpaperURL.path)
         if let rgb = d.array(forKey: "appearance.accent") as? [Double], rgb.count == 3 {
             customAccent = Color(red: rgb[0], green: rgb[1], blue: rgb[2])
         } else {
@@ -92,26 +122,16 @@ struct AppBackdrop: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                if appearance.theme == .aero {
+                if let wallpaper = appearance.wallpaper {
+                    Image(uiImage: wallpaper).resizable().scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height).clipped()
+                    Color.black.opacity(0.25)
+                } else if appearance.theme == .aero {
                     Image("AeroLandscape")
                         .resizable().scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
                     LinearGradient(colors: [.black.opacity(0.12), .clear, .black.opacity(0.31)], startPoint: .top, endPoint: .bottom)
-                    TimelineView(.animation(minimumInterval: 1 / 24, paused: reduceMotion || !appearance.animations)) { timeline in
-                        let t = timeline.date.timeIntervalSinceReferenceDate
-                        ForEach(0..<9) { i in
-                            let phase = Double(i) * 1.71
-                            let y = Double(i % 5) / 5.0
-                            GlassBubble()
-                                .frame(width: CGFloat(14 + (i * 13) % 40), height: CGFloat(14 + (i * 13) % 40))
-                                .position(
-                                    x: geo.size.width * (0.08 + Double((i * 37) % 90) / 100) + sin(t * 0.32 + phase) * 9,
-                                    y: geo.size.height * (0.12 + y * 0.85) + cos(t * 0.25 + phase) * 15
-                                )
-                        }
-                    }
-                    .allowsHitTesting(false)
                 } else if appearance.theme == .royal {
                     Color(red: 0.77, green: 0.02, blue: 0.07)
                     Canvas { context, size in
@@ -140,6 +160,22 @@ struct AppBackdrop: View {
                             .position(x: geo.size.width * Double((i * 47) % 100) / 100, y: geo.size.height * Double((i * 31) % 100) / 100)
                     }
                 }
+                if appearance.theme == .aero {
+                    TimelineView(.animation(minimumInterval: 1 / 24, paused: reduceMotion || !appearance.animations)) { timeline in
+                        let t = timeline.date.timeIntervalSinceReferenceDate
+                        ForEach(0..<9) { i in
+                            let phase = Double(i) * 1.71
+                            let y = Double(i % 5) / 5.0
+                            GlassBubble()
+                                .frame(width: CGFloat(14 + (i * 13) % 40), height: CGFloat(14 + (i * 13) % 40))
+                                .position(
+                                    x: geo.size.width * (0.08 + Double((i * 37) % 90) / 100) + sin(t * 0.32 + phase) * 9,
+                                    y: geo.size.height * (0.12 + y * 0.85) + cos(t * 0.25 + phase) * 15
+                                )
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
             }
         }
         .ignoresSafeArea()
@@ -161,16 +197,29 @@ struct GlassPanel<Content: View>: View {
             content
                 .padding(18)
                 .foregroundStyle(appearance.theme == .aero ? Color(red: 0.02, green: 0.15, blue: 0.22) : .white)
-                .background {
-                    RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .fill(appearance.theme == .aero ? Color.white.opacity(0.79) : Color.white.opacity(0.10))
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                }
+                .modifier(PanelGlass(light: appearance.theme == .aero))
                 .overlay {
                     RoundedRectangle(cornerRadius: 26, style: .continuous)
                         .strokeBorder(LinearGradient(colors: [.white, .white.opacity(0.2), .white.opacity(0.72)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.4)
                 }
                 .shadow(color: .black.opacity(0.16), radius: 12, x: 0, y: 6)
+        }
+    }
+}
+
+private struct PanelGlass: ViewModifier {
+    let light: Bool
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .environment(\.colorScheme, light ? .light : .dark)
+                .glassEffect(.regular.tint(light ? .white.opacity(0.35) : .indigo.opacity(0.18)), in: .rect(cornerRadius: 26))
+        } else {
+            content.background {
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(light ? Color.white.opacity(0.79) : Color.white.opacity(0.10))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            }
         }
     }
 }

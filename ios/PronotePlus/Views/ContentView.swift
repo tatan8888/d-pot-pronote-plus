@@ -1,5 +1,6 @@
 import SwiftUI
 import WidgetKit
+import PhotosUI
 
 private enum Page: String, CaseIterable, Identifiable {
     case home = "Accueil", grades = "Notes", timetable = "Cours", alerts = "Alertes", settings = "Réglages"
@@ -293,6 +294,9 @@ private struct AppearanceSettings: View {
     @Binding var showAccount: Bool
     @State private var iconMessage: String?
     @State private var chosenColor: Color = .cyan
+    @State private var wallpaperPhoto: PhotosPickerItem?
+    @State private var appearanceMessage: String?
+    @State private var preferences = ["grades": true, "averages": true, "timetable": true]
     var body: some View {
         GlassPanel {
             VStack(alignment: .leading, spacing: 12) {
@@ -312,7 +316,23 @@ private struct AppearanceSettings: View {
                 ColorPicker("Couleur personnalisée", selection: $chosenColor)
                     .onChange(of: chosenColor) { appearance.customAccent = $0 }
                 Button("Couleur du thème") { appearance.customAccent = nil }
+                PhotosPicker(selection: $wallpaperPhoto, matching: .images) {
+                    Label("Choisir un fond personnel", systemImage: "photo")
+                }
+                .onChange(of: wallpaperPhoto) { item in
+                    Task {
+                        do {
+                            if let data = try await item?.loadTransferable(type: Data.self) {
+                                try appearance.setWallpaper(data)
+                            }
+                        } catch { appearanceMessage = error.localizedDescription }
+                    }
+                }
+                if appearance.wallpaper != nil {
+                    Button("Rétablir le fond du thème") { try? appearance.setWallpaper(nil) }
+                }
                 Toggle("Animations", isOn: $appearance.animations)
+                if let appearanceMessage { Text(appearanceMessage).font(.footnote) }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         GlassPanel {
@@ -333,6 +353,17 @@ private struct AppearanceSettings: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Compte").font(.title2.bold())
                 Button("Configurer Pronote") { showAccount = true }.buttonStyle(GlossButtonStyle())
+                Button("Autoriser les alertes sur iOS") { Task { await api.requestLocalPermission() } }
+                ForEach(["grades", "averages", "timetable"], id: \.self) { key in
+                    let title = ["grades": "Nouvelles notes", "averages": "Moyennes", "timetable": "Changements de cours"][key] ?? key
+                    Toggle(title, isOn: Binding(
+                        get: { preferences[key] ?? true },
+                        set: { value in
+                            preferences[key] = value
+                            Task { await api.updatePreferences(preferences) }
+                        }
+                    ))
+                }
                 Toggle("Notifications push APNs", isOn: Binding(
                     get: { api.pushEnabled },
                     set: { enabled in Task { await api.setPushEnabled(enabled) } }
@@ -341,6 +372,11 @@ private struct AppearanceSettings: View {
                     .font(.footnote)
                 if let status = api.pushStatus { Text(status).font(.footnote) }
             }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task {
+            if let stored: [String: Bool] = try? await api.fetch("/notifications/preferences") {
+                preferences = stored
+            }
         }
     }
 }
