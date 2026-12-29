@@ -23,7 +23,7 @@ targets:
         OTHER_LDFLAGS: "-lz"
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "Royal Nuit"
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "Royal Nuit Aero"
   ScheduleWidget:
     type: app-extension
     platform: iOS

@@ -32,57 +32,112 @@ enum ClassicDates {
     }
 }
 
+struct ClassicDateBadge: View {
+    @EnvironmentObject var style: ClassicStyle
+    let date: String
+    private func part(_ format: String) -> String {
+        guard let value = ClassicDates.parse(date) else { return "—" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "fr_FR")
+        formatter.dateFormat = format
+        return formatter.string(from: value)
+    }
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(part("d")).font(style.font(14, weight: .medium))
+            Text(part("MMM")).font(style.font(12))
+        }
+        .frame(width: 33, height: 33)
+        .overlay(RoundedRectangle(cornerRadius: 3).stroke(style.muted, lineWidth: 1))
+        .foregroundStyle(style.ink)
+    }
+}
+
 struct ClassicSection<Content: View>: View {
     @EnvironmentObject var style: ClassicStyle
     let title: String
     var action: (() -> Void)? = nil
     @ViewBuilder var content: Content
+    private var illustration: String {
+        switch title {
+        case "Emploi du temps", "Agenda": return "calendar"
+        case "Dernières notes": return "chart.bar.xaxis"
+        case "Carnet de correspondance": return "book.closed"
+        case "CDI Borde Basse": return "books.vertical"
+        default: return "pencil"
+        }
+    }
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Spacer()
                 if let action {
                     Button("Tout voir ↗", action: action)
-                        .font(.footnote.weight(.medium))
-                        .padding(.horizontal, 12).padding(.vertical, 5)
-                        .overlay(style.shape.strokeBorder(style.border, lineWidth: 1))
+                        .font(style.font(13, weight: .medium))
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .overlay(Capsule().strokeBorder(style.border, lineWidth: 1))
                 }
             }
-            Text(title).font(.system(size: style.fontSize + 2, weight: .semibold))
-                .foregroundStyle(style.accent)
-                .frame(maxWidth: .infinity).padding(.vertical, 12)
+            .padding(.horizontal, 9)
+            if title != "Emploi du temps" {
+                Text(title).font(style.font(16, weight: .semibold))
+                    .foregroundStyle(style.accent)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            }
             content
         }
-        .padding(12)
-        .modifier(ClassicSurface())
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background {
+            ZStack(alignment: .bottomTrailing) {
+                if style.preferences.glass || style.preferences.wallpaper {
+                    style.shape.fill(.clear).modifier(ClassicSurface())
+                } else {
+                    style.background
+                }
+                Image(systemName: illustration)
+                    .font(.system(size: 115, weight: .heavy))
+                    .foregroundStyle(style.header.opacity(0.13))
+                    .offset(x: 18, y: 22)
+                    .accessibilityHidden(true)
+            }.clipped()
+        }
+        .overlay(alignment: .top) { Rectangle().fill(.black.opacity(0.24)).frame(height: 8) }
     }
 }
 
 struct ClassicLessonRow: View {
     @EnvironmentObject var style: ClassicStyle
     let lesson: LessonItem
+    var showEnd = true
+    private var lines: Int {
+        1 + (lesson.teacher.isEmpty ? 0 : 1) + ((lesson.group ?? "").isEmpty ? 0 : 1) + (lesson.room.isEmpty ? 0 : 1)
+    }
+    private var rowHeight: CGFloat { style.preferences.compact ? 48 : max(62, CGFloat(lines) * 17 + 20) }
     var body: some View {
-        HStack(alignment: .top, spacing: 9) {
+        HStack(alignment: .top, spacing: 5) {
             VStack(alignment: .trailing) {
                 Text(ClassicDates.time(lesson.start))
-                Spacer(minLength: 16)
-                Text(ClassicDates.time(lesson.end))
+                if showEnd {
+                    Spacer(minLength: 0)
+                    Text(ClassicDates.time(lesson.end))
+                }
             }
-            .font(.system(size: style.fontSize - 1))
-            .frame(width: 56, height: style.preferences.compact ? 44 : 88, alignment: .topTrailing)
-            SubjectStripe(subject: lesson.subject).frame(height: style.preferences.compact ? 44 : 88)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(lesson.subject).font(.system(size: style.fontSize, weight: .semibold))
+            .font(style.font(14))
+            .frame(width: 48, height: rowHeight, alignment: .topTrailing)
+            SubjectStripe(subject: lesson.subject, colorHex: lesson.color).frame(height: rowHeight)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(lesson.subject).font(style.font(15, weight: .semibold))
                     .strikethrough(lesson.cancelled)
                 if !lesson.teacher.isEmpty { Text(lesson.teacher) }
+                if let group = lesson.group, !group.isEmpty { Text(group) }
                 if !lesson.room.isEmpty { Text(lesson.room) }
                 if lesson.cancelled { Text("Cours annulé").foregroundStyle(.red) }
             }
-            .font(.system(size: style.fontSize - 1))
+            .font(style.font(14))
             Spacer(minLength: 0)
         }
         .foregroundStyle(style.ink)
-        .frame(minHeight: style.preferences.compact ? 54 : 98, alignment: .top)
         .padding(.vertical, 5)
     }
 }
@@ -93,35 +148,37 @@ struct ClassicTimetable: View {
     let lessons: [LessonItem]
     var showDay = true
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             if showDay {
                 PeriodSelector(title: ClassicDates.day(day), previous: { day = ClassicDates.adding(-1, to: day) },
                                next: { day = ClassicDates.adding(1, to: day) })
             }
-            Text(day.formatted(.dateTime.locale(Locale(identifier: "fr_FR")).weekday(.wide).day().month()))
-                .font(.headline).foregroundStyle(style.accent).frame(maxWidth: .infinity)
+            Text(showDay ? "Emploi du temps" : ClassicDates.day(day))
+                .font(style.font(16, weight: .semibold)).foregroundStyle(style.accent).frame(maxWidth: .infinity)
             if lessons.isEmpty {
                 Text("Pas de cours").foregroundStyle(style.muted).padding()
             } else {
                 let sorted = lessons.sorted { $0.start < $1.start }
                 ForEach(Array(sorted.enumerated()), id: \.offset) { index, lesson in
-                    ClassicLessonRow(lesson: lesson)
+                    ClassicLessonRow(lesson: lesson, showEnd: index == sorted.count - 1 ||
+                        (ClassicDates.parse(lesson.end).flatMap { end in
+                            ClassicDates.parse(sorted[index + 1].start).map { $0.timeIntervalSince(end) > 60 }
+                        } ?? true))
                     if index + 1 < sorted.count,
                        let end = ClassicDates.parse(lesson.end),
                        let next = ClassicDates.parse(sorted[index + 1].start),
                        next.timeIntervalSince(end) >= 1800 {
-                        HStack(alignment: .top, spacing: 9) {
-                            Text(ClassicDates.time(lesson.end)).frame(width: 56, alignment: .trailing)
-                            Capsule().fill(style.muted).frame(width: 6, height: 34)
+                        HStack(alignment: .top, spacing: 5) {
+                            Text(ClassicDates.time(lesson.end)).frame(width: 48, alignment: .trailing)
+                            Capsule().fill(style.muted).frame(width: 6, height: 40)
                             Text("Pas de cours").italic().foregroundStyle(style.muted)
                             Spacer()
-                        }.font(.system(size: style.fontSize - 1))
+                        }.font(style.font(14)).padding(.vertical, 5)
                     }
                 }
             }
         }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(ClassicSurface())
+        .padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -184,13 +241,15 @@ struct ClassicGrades: View {
     }
     private var filtered: [GradeItem] {
         (period?.grades ?? []).filter {
-            search.isEmpty || $0.subject.localizedCaseInsensitiveContains(search) || $0.comment.localizedCaseInsensitiveContains(search)
+            search.isEmpty || $0.subject.localizedCaseInsensitiveContains(search) ||
+                ($0.title ?? "").localizedCaseInsensitiveContains(search) || $0.comment.localizedCaseInsensitiveContains(search)
         }.sorted { $0.date > $1.date }
     }
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 0) {
             PeriodSelector(title: period?.name ?? "Période", previous: { move(-1) }, next: { move(1) },
                            canPrevious: index > 0, canNext: index + 1 < data.periods.count)
+                .padding(.vertical, 8)
             HStack(spacing: 0) {
                 tab("Date", selected: !bySubject) { bySubject = false }
                 tab("Matière", selected: bySubject) { bySubject = true }
@@ -219,7 +278,7 @@ struct ClassicGrades: View {
                             Spacer()
                             Text(avg?.student.isEmpty == false ? avg!.student : "—").font(.headline)
                         }.foregroundStyle(style.accent).padding(10)
-                        ForEach(filtered.filter { $0.subject == subject }) { grade in gradeRow(grade) }
+                        ForEach(filtered.filter { $0.subject == subject }) { grade in gradeRow(grade, grouped: true) }
                     }
                 } else {
                     ForEach(filtered) { grade in gradeRow(grade) }
@@ -239,29 +298,27 @@ struct ClassicGrades: View {
             }.frame(maxWidth: .infinity).padding(.top, 8)
         }.foregroundStyle(selected ? style.accent : style.ink)
     }
-    private func gradeRow(_ grade: GradeItem) -> some View {
+    private func gradeRow(_ grade: GradeItem, grouped: Bool = false) -> some View {
         Button { detail = grade } label: {
             VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 9) {
-                    SubjectStripe(subject: grade.subject).frame(height: 48)
-                    Text(ClassicDates.parse(grade.date).map(ClassicDates.day) ?? grade.date)
-                        .font(.caption).frame(width: 48)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(grade.subject).font(.system(size: style.fontSize, weight: .semibold))
+                HStack(alignment: .top, spacing: 7) {
+                    SubjectStripe(subject: grade.subject).frame(height: 32)
+                    ClassicDateBadge(date: grade.date)
+                    VStack(alignment: .leading, spacing: 1) {
+                        if !grouped { Text(grade.subject).font(style.font(14, weight: .semibold)) }
                         if let title = grade.title, !title.isEmpty {
-                            Text(title).font(.subheadline)
+                            Text(title).font(style.font(14, weight: .semibold))
                         }
-                        if !grade.average.isEmpty { Text("Moyenne classe : " + grade.average).font(.footnote).foregroundStyle(style.muted) }
+                        if !grade.average.isEmpty {
+                            Text("Moyenne classe : " + grade.formattedScore(grade.average)).font(style.font(14)).foregroundStyle(style.muted)
+                        }
                     }
-                    Spacer()
-                    if previews.value(grade, scope: api.cacheIdentifier ?? "local") != nil {
-                        Image(systemName: "eye").font(.caption).foregroundStyle(style.accent)
-                    }
+                    Spacer(minLength: 4)
                     Text(previews.display(grade, scope: api.cacheIdentifier ?? "local"))
-                        .font(.system(size: style.fontSize, weight: .semibold))
-                }.padding(12)
+                        .font(style.font(15, weight: .semibold))
+                }.padding(.horizontal, 12).padding(.vertical, 16)
                 ClassicDivider()
-            }.modifier(ClassicSurface())
+            }.background(style.surface)
         }.buttonStyle(.plain)
     }
 }

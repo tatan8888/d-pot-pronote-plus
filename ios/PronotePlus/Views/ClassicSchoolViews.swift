@@ -295,6 +295,8 @@ struct ClassicSettings: View {
     let openENT: () -> Void
     @State private var notificationStatus = false
     @State private var photo: PhotosPickerItem?
+    @State private var profilePhoto: PhotosPickerItem?
+    @State private var profileError: String?
     @State private var prefs: [String: Bool] = [:]
     @State private var iconError: String?
     private func notification(_ title: String, _ key: String) -> some View {
@@ -337,6 +339,10 @@ struct ClassicSettings: View {
                 color("Surfaces", \.surface)
                 color("Texte accentué", \.accent)
                 color("Bordures", \.border)
+                Toggle("Motifs du bandeau", isOn: Binding(
+                    get: { style.preferences.headerPattern != false },
+                    set: { style.preferences.headerPattern = $0 }
+                ))
                 slider("Arrondi", value: $style.preferences.radius, range: 0...40)
                 slider("Épaisseur des bords", value: $style.preferences.borderWidth, range: 0...5)
                 Toggle("Liquid Glass", isOn: $style.preferences.glass)
@@ -369,10 +375,22 @@ struct ClassicSettings: View {
                 }
             }
             group("Icône de l’application") {
+                Image("PronoteMark").resizable().scaledToFit().frame(width: 48, height: 48)
                 Button("Icône classique") { icon(nil) }
                 Button("Icône Royal") { icon("Royal") }
                 Button("Icône Nuit") { icon("Nuit") }
+                Button("Icône Frutiger Aero") { icon("Aero") }
                 if let iconError { Text(iconError).font(.footnote) }
+            }
+            group("Photo de profil") {
+                PhotosPicker(selection: $profilePhoto, matching: .images) {
+                    Label("Choisir une photo", systemImage: "photo")
+                }
+                Button("Utiliser la photo Pronote") {
+                    do { try style.setProfileImage(nil); profileError = nil }
+                    catch { profileError = error.localizedDescription }
+                }
+                if let profileError { Text(profileError).font(.footnote).foregroundStyle(.red) }
             }
             group("Connexions") {
                 Button("Configurer Pronote", action: openAccount)
@@ -406,6 +424,14 @@ struct ClassicSettings: View {
             Task {
                 guard let item, let data = try? await item.loadTransferable(type: Data.self) else { return }
                 try? appearance.setWallpaper(data)
+            }
+        }
+        .onChange(of: profilePhoto) { _, item in
+            Task { @MainActor in
+                guard let item, let data = try? await item.loadTransferable(type: Data.self) else { return }
+                do { try style.setProfileImage(data); profileError = nil }
+                catch { profileError = error.localizedDescription }
+                profilePhoto = nil
             }
         }
     }

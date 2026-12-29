@@ -49,6 +49,12 @@ struct PeriodItem: Codable, Identifiable {
     let classOverallAverage: String
     let grades: [GradeItem]
     let averages: [SubjectAverageItem]
+    var estimatedAverage: String? {
+        let values = averages.compactMap(\.studentNum)
+        guard !values.isEmpty else { return nil }
+        return (values.reduce(0, +) / Double(values.count))
+            .formatted(.number.locale(Locale(identifier: "fr_FR")).precision(.fractionLength(2)))
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, name, grades, averages
@@ -69,9 +75,11 @@ struct GradeItem: Codable, Identifiable {
     let average: String
     let comment: String
     let date: String
+    let classMax: String?
+    let classMin: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, subject, title, grade, coefficient, average, comment, date
+        case id, subject, title, grade, coefficient, average, comment, date, classMax, classMin
         case gradeNum = "grade_num"
         case outOf = "out_of"
         case outOfNum = "out_of_num"
@@ -106,6 +114,8 @@ struct LessonItem: Codable, Identifiable {
     let end: String
     let cancelled: Bool
     let status: String
+    let group: String?
+    let color: String?
 }
 
 struct HomeworkItem: Codable, Identifiable {

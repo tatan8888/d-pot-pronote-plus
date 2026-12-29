@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
 struct ClassicPreferences: Codable {
     var header = "#008779"
@@ -18,12 +19,48 @@ struct ClassicPreferences: Codable {
     var textSize = 17.0
     var wallpaper = false
     var personalWallpaper = false
+    var headerPattern: Bool? = true
     var subjectColors: [String: String] = [:]
     var preset = "Classique"
 }
 
 @MainActor
 final class ClassicStyle: ObservableObject {
+    @Published private(set) var profileImage: UIImage?
+    private static var profileURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("classic-profile.jpg")
+    }
+    func setProfileImage(_ data: Data?) throws {
+        let url = Self.profileURL
+        guard let data else {
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            profileImage = nil
+            return
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 512
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.9) else {
+            throw PronoteFailure("Photo de profil invalide.")
+        }
+        try jpeg.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        profileImage = UIImage(cgImage: image)
+    }
+    func font(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        let name: String
+        switch weight {
+        case .bold, .heavy, .black: name = "Bold"
+        case .semibold: name = "SemiBold"
+        case .medium: name = "Medium"
+        default: name = "Regular"
+        }
+        return .custom("Montserrat-" + name, size: size * CGFloat(preferences.textSize / 17))
+    }
     @Published var preferences: ClassicPreferences {
         didSet {
             if let data = try? JSONEncoder().encode(preferences) {
@@ -33,6 +70,7 @@ final class ClassicStyle: ObservableObject {
     }
 
     init() {
+        profileImage = UIImage(contentsOfFile: Self.profileURL.path)
         if let data = UserDefaults.standard.data(forKey: "classic.preferences"),
            let saved = try? JSONDecoder().decode(ClassicPreferences.self, from: data) {
             preferences = saved
@@ -80,6 +118,14 @@ final class ClassicStyle: ObservableObject {
     var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
     func subjectColor(_ subject: String) -> Color {
         if let custom = preferences.subjectColors[subject] { return Color(hex: custom) }
+        let name = subject.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let colors: [(String, String)] = [
+            ("math", "#469EDB"), ("francais", "#F36972"), ("physique", "#A9DFFF"),
+            ("anglais", "#D4BC7E"), ("espagnol", "#D4BC7E"), ("histoire", "#DF8055"),
+            ("sport", "#48B86B"), ("svt", "#76B58B"), ("sciences vie", "#76B58B"),
+            ("numeriq", "#A6A175"), ("ingenieur", "#B6B6B6"), ("repas", "#111111")
+        ]
+        if let match = colors.first(where: { name.contains($0.0) }) { return Color(hex: match.1) }
         let palette = ["#D4BC7E", "#469EDB", "#F36972", "#A9DFFF", "#A6A175", "#48B86B", "#DF8055", "#9B86DB"]
         let hash = subject.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fffffff }
         return Color(hex: palette[hash % palette.count])
@@ -156,9 +202,20 @@ struct ClassicDivider: View {
 struct SubjectStripe: View {
     @EnvironmentObject var style: ClassicStyle
     let subject: String
+    var colorHex: String? = nil
+    private var color: Color {
+        if style.preferences.subjectColors[subject] == nil, let colorHex {
+            let hex = colorHex.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+            if hex.count == 6, UInt32(hex, radix: 16) != nil,
+               hex.uppercased() != "FFFFFF", hex.uppercased() != "000000" {
+                return Color(hex: hex)
+            }
+        }
+        return style.subjectColor(subject)
+    }
     var body: some View {
         RoundedRectangle(cornerRadius: min(4, style.radius))
-            .fill(style.subjectColor(subject)).frame(width: 6)
+            .fill(color).frame(width: 6)
             .accessibilityHidden(true)
     }
 }

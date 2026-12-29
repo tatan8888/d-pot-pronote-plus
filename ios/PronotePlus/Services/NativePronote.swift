@@ -58,6 +58,9 @@ final class NativePronote {
     private var gradeCache: [String: Any]?
     private var gradeCachePeriod = ""
     private var lessonCache: [[String: Any]]?
+    private var lessonCacheStart = Date.distantPast
+    private var lessonCacheEnd = Date.distantPast
+    private var lessonCacheDate = Date.distantPast
     private var photoCache: String?
     private var cacheDate = Date.distantPast
     var hasAccount: Bool { CredentialVault.read() != nil }
@@ -216,6 +219,7 @@ final class NativePronote {
     private func invalidate() {
         gradeCache = nil
         lessonCache = nil
+        lessonCacheDate = .distantPast
         photoCache = nil
         cacheDate = .distantPast
     }
@@ -291,6 +295,9 @@ final class NativePronote {
                     "date": iso(date(text(g["date"])), dayOnly: true)
                 ]
                 if let n = number(grade) { row["grade_num"] = n }
+                let maximum = gradeText(g["noteMax"]), minimum = gradeText(g["noteMin"])
+                if !maximum.isEmpty { row["classMax"] = maximum }
+                if !minimum.isEmpty { row["classMin"] = minimum }
                 return row
             }
             let averages = list(result["listeServices"]).map { a -> [String: Any] in
@@ -374,6 +381,14 @@ final class NativePronote {
     private func lessons(_ w: PronoteWire, days: Int, from: Date = .now) async throws -> [[String: Any]] {
         let today = Calendar.current.startOfDay(for: from)
         let end = Calendar.current.date(byAdding: .day, value: max(1, min(days, 21)), to: today) ?? today
+        if let lessonCache, Date().timeIntervalSince(lessonCacheDate) < 180,
+           today >= lessonCacheStart, end <= lessonCacheEnd {
+            let lower = iso(today), upper = iso(end)
+            return lessonCache.filter {
+                let start = text($0["start"])
+                return start >= lower && start <= upper
+            }
+        }
         let first = try week(today, w), last = try week(end, w)
         var rows: [[String: Any]] = []
         for n in first...max(first, last) {
@@ -389,14 +404,22 @@ final class NativePronote {
                 let subject = details.first { ($0["G"] as? Int) == 16 }
                 let teachers = details.filter { ($0["G"] as? Int) == 3 }.map { text($0["L"]) }
                 let rooms = details.filter { ($0["G"] as? Int) == 17 }.map { text($0["L"]) }
-                rows.append(["id": text(l["N"]), "subject": subject.map { text($0["L"]) } ?? "Cours",
+                let groups = details.filter { ($0["G"] as? Int) == 2 }.map { text($0["L"]) }
+                var row: [String: Any] = ["id": text(l["N"]), "subject": subject.map { text($0["L"]) } ?? "Cours",
                              "teacher": teachers.joined(separator: ", "), "room": rooms.joined(separator: ", "),
                              "start": iso(start), "end": iso(finish), "cancelled": l["estAnnule"] as? Bool ?? false,
-                             "status": text(l["Statut"])])
+                             "status": text(l["Statut"])]
+                if !groups.isEmpty { row["group"] = groups.joined(separator: ", ") }
+                let color = text(l["CouleurFond"])
+                if !color.isEmpty { row["color"] = color }
+                rows.append(row)
             }
         }
         rows.sort { ($0["start"] as? String ?? "") < ($1["start"] as? String ?? "") }
         lessonCache = rows
+        lessonCacheStart = today
+        lessonCacheEnd = end
+        lessonCacheDate = .now
         return rows
     }
     private func homework(_ w: PronoteWire) async throws -> [[String: Any]] {

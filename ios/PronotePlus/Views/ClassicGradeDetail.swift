@@ -2,13 +2,22 @@ import SwiftUI
 import Charts
 
 extension GradeItem {
+    func formattedScore(_ value: String) -> String {
+        guard !value.contains("/"), let number = Double(value.replacingOccurrences(of: ",", with: ".")) else { return value }
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "fr_FR")
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        let score = formatter.string(from: NSNumber(value: number)) ?? value
+        return outOf.isEmpty ? score : score + "/" + outOf
+    }
     var displayValue: String {
         let value = grade.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
         if normalized.contains("absent") || normalized == "abs" { return "Abs" }
         if normalized.contains("non note") || normalized == "n.not" || value.isEmpty { return "Non noté" }
         guard gradeNum != nil else { return value }
-        return outOf.isEmpty ? value : value + "/" + outOf
+        return formattedScore(value)
     }
 }
 
@@ -34,6 +43,7 @@ private struct GradeComparison: Identifiable {
 
 struct ClassicGradeDetail: View {
     @EnvironmentObject var previews: GradePreviewStore
+    @EnvironmentObject var style: ClassicStyle
     @Environment(\.dismiss) private var dismiss
     let grade: GradeItem
     let scope: String
@@ -61,9 +71,12 @@ struct ClassicGradeDetail: View {
                         LabeledContent("Note Pronote", value: grade.displayValue)
                     }
                     LabeledContent("Coefficient", value: grade.coefficient.formatted())
-                    if !grade.average.isEmpty { LabeledContent("Moyenne classe", value: grade.average) }
+                    if !grade.average.isEmpty { LabeledContent("Moyenne classe", value: grade.formattedScore(grade.average)) }
+                    if let maximum = grade.classMax, !maximum.isEmpty { LabeledContent("Meilleure note de la classe", value: grade.formattedScore(maximum)) }
+                    if let minimum = grade.classMin, !minimum.isEmpty { LabeledContent("Note la plus basse", value: grade.formattedScore(minimum)) }
                     if !grade.comment.isEmpty { Text(grade.comment) }
                 }
+                if style.preferences.charts {
                 Section("Comparaison sur 20") {
                     if comparison.isEmpty {
                         Text("Aucune note chiffrée pour cette évaluation.").foregroundStyle(.secondary)
@@ -75,6 +88,7 @@ struct ClassicGradeDetail: View {
                         }.chartYScale(domain: 0...20).frame(height: 180)
                         Text("Données Pronote ramenées sur 20.").font(.caption).foregroundStyle(.secondary)
                     }
+                }
                 }
                 Section("Aperçu local") {
                     Text("Cet aperçu change uniquement l’affichage dans Pronote+. La note officielle reste inchangée.")

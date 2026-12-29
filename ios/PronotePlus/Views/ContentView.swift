@@ -69,7 +69,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 header
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: style.preferences.compact ? 6 : 12) {
+                    LazyVStack(alignment: .leading, spacing: page == .home ? 0 : (style.preferences.compact ? 6 : 12)) {
                         if !api.isConnected, api.hasAccount, let message = api.lastError {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(message).font(.footnote)
@@ -95,7 +95,8 @@ struct ContentView: View {
                         }
                     }
                     .frame(maxWidth: 720)
-                    .padding(.horizontal, 8).padding(.vertical, 10)
+                    .padding(.horizontal, [.home, .timetable, .grades].contains(page) ? 0 : 8)
+                    .padding(.vertical, page == .home ? 0 : 10)
                     .frame(maxWidth: .infinity)
                 }
                 .id(scrollID)
@@ -104,6 +105,7 @@ struct ContentView: View {
                     averageFooter(period)
                 }
             }
+            .font(style.font(style.fontSize))
             .foregroundStyle(style.ink)
             if menu {
                 Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { closeMenu() }.transition(.opacity)
@@ -126,6 +128,7 @@ struct ContentView: View {
         .sheet(item: $homeGrade) { grade in
             ClassicGradeDetail(grade: grade, scope: api.cacheIdentifier ?? "local")
                 .environmentObject(previews)
+                .environmentObject(style)
         }
         .onOpenURL { url in
             guard url.scheme == "pronoteplus" else { return }
@@ -153,30 +156,46 @@ struct ContentView: View {
         ![.settings, .homework, .messages, .account, .documents].contains(page)
     }
     private var header: some View {
-        ZStack(alignment: .bottom) {
+        ZStack(alignment: .topLeading) {
             style.header
+            if style.preferences.headerPattern != false {
+                Image("PronotePattern").resizable()
+                    .frame(width: 190, height: 328)
+                    .offset(x: -48, y: -34)
+                    .frame(width: 108, height: 88, alignment: .topLeading)
+                    .clipped().allowsHitTesting(false)
+            }
             HStack(spacing: 8) {
                 ZStack {
                     Circle().fill(.white.opacity(0.22))
-                    if let profilePhoto {
-                        Image(uiImage: profilePhoto).resizable().scaledToFill().clipShape(Circle())
+                    if let photo = style.profileImage ?? profilePhoto {
+                        Image(uiImage: photo).resizable().scaledToFill().clipShape(Circle())
                     } else {
                         Image(systemName: "person.fill").foregroundStyle(.white.opacity(0.85))
                     }
                 }.frame(width: 48, height: 48)
-                Text(api.studentName.isEmpty ? (snapshot.dashboard?.studentName ?? "Pronote+") : api.studentName)
-                    .font(.subheadline).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button { go(.home) } label: { Image(systemName: "house.fill").frame(width: 40, height: 44) }
-                Button { openMenu() } label: { Image(systemName: "line.3.horizontal").frame(width: 42, height: 44) }
+                Spacer()
+                Button { go(.home) } label: {
+                    Image("PronoteHomeGlyph").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 20, height: 20).frame(width: 40, height: 44)
+                }.accessibilityLabel("Accueil")
+                Button { openMenu() } label: {
+                    Image("PronoteMenuGlyph").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 22, height: 22).frame(width: 42, height: 44)
+                }
                     .accessibilityLabel("Menu")
             }
-            .padding(.horizontal, 12).padding(.bottom, 30)
-            Text(page.rawValue).font(.system(size: 19, weight: .semibold)).padding(.bottom, 8)
+            .padding(.horizontal, 16).padding(.top, 18)
+            Text(api.studentName.isEmpty ? (snapshot.dashboard?.studentName ?? "Pronote+") : api.studentName)
+                .font(style.font(14)).lineLimit(1)
+                .padding(.leading, 82).padding(.top, 8).padding(.trailing, 88)
+            Text(page.rawValue).font(style.font(18, weight: .semibold))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 8)
         }
         .foregroundStyle(.white)
         .frame(height: 88)
-        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: style.radius, bottomTrailingRadius: style.radius))
+        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: max(16, style.radius), bottomTrailingRadius: max(16, style.radius)))
     }
     private func openMenu() { withAnimation(style.preferences.animations ? .easeInOut(duration: 0.22) : nil) { menu = true } }
     private func closeMenu() { withAnimation(style.preferences.animations ? .easeInOut(duration: 0.22) : nil) { menu = false } }
@@ -247,6 +266,7 @@ struct ContentView: View {
     @ViewBuilder private var content: some View {
         switch page {
         case .home:
+            ClassicHomeIntro(openENT: { ent = .home })
             ClassicSection(title: "Travail à faire pour les prochains jours", action: { go(.homework) }) {
                 let upcoming = library.items.filter { !$0.done && $0.dueDate >= Calendar.current.startOfDay(for: .now) }
                 if upcoming.isEmpty { empty("Aucun travail à faire à venir") }
@@ -264,6 +284,7 @@ struct ContentView: View {
             ClassicSection(title: "Emploi du temps", action: { timetableDay = homeDay; go(.timetable) }) {
                 PeriodSelector(title: ClassicDates.day(homeDay), previous: { homeDay = ClassicDates.adding(-1, to: homeDay) },
                                next: { homeDay = ClassicDates.adding(1, to: homeDay) })
+                    .frame(maxWidth: 250).frame(maxWidth: .infinity)
                 ClassicTimetable(day: $homeDay, lessons: snapshot.schedules[ClassicDates.key(homeDay)] ?? [], showDay: false)
             }
             ClassicSection(title: "Dernières notes", action: { go(.grades) }) {
@@ -273,7 +294,6 @@ struct ContentView: View {
                             HStack {
                                 Text(g.subject); Spacer()
                                 Text(previews.display(g, scope: api.cacheIdentifier ?? "local")).fontWeight(.semibold)
-                                if previews.value(g, scope: api.cacheIdentifier ?? "local") != nil { Image(systemName: "eye") }
                             }.padding(8)
                         }.buttonStyle(.plain)
                     }
@@ -362,8 +382,8 @@ struct ContentView: View {
     private func averageFooter(_ period: PeriodItem) -> some View {
         VStack(spacing: 4) {
             HStack {
-                Text("Moyenne générale élève").fontWeight(.bold); Spacer()
-                Text(period.overallAverage.isEmpty ? "—" : period.overallAverage).fontWeight(.bold)
+                Text(period.overallAverage.isEmpty ? "Moyenne générale estimée" : "Moyenne générale élève").fontWeight(.bold); Spacer()
+                Text(period.overallAverage.isEmpty ? (period.estimatedAverage ?? "—") : period.overallAverage).fontWeight(.bold)
             }
             HStack {
                 Text("Moyenne générale classe"); Spacer()
@@ -400,13 +420,8 @@ struct ContentView: View {
             switch target {
             case .home:
                 let dayKey = ClassicDates.key(homeDay)
-                let dash: DashboardResponse = try await api.fetch("/dashboard")
-                guard !Task.isCancelled else { return }
-                snapshot.dashboard = dash
-                if let grades: GradesResponse = try? await api.fetch("/grades"), !Task.isCancelled {
-                    snapshot.grades = grades
-                }
                 if let schedule: TimetableResponse = try? await api.fetch("/timetable?days=7&date=" + dayKey), !Task.isCancelled {
+                    snapshot.schedules[dayKey] = []
                     for (day, rows) in Dictionary(grouping: schedule.lessons, by: { String($0.start.prefix(10)) }) {
                         snapshot.schedules[day] = rows
                     }
@@ -415,8 +430,18 @@ struct ContentView: View {
                         await live.update(schedule.lessons)
                     }
                 }
+                if let grades: GradesResponse = try? await api.fetch("/grades"), !Task.isCancelled {
+                    snapshot.grades = grades
+                }
                 if let homework: HomeworkResponse = try? await api.fetch("/homework"), !Task.isCancelled {
                     library.mergePronote(homework.homework)
+                    snapshot.dashboard = DashboardResponse(
+                        studentName: api.studentName,
+                        overallAverage: period?.overallAverage ?? "",
+                        nextLessons: snapshot.schedules.values.flatMap { $0 }
+                            .filter { $0.end > isoNow }.sorted { $0.start < $1.start }.prefix(5).map { $0 },
+                        upcomingHomework: Array(homework.homework.prefix(5)), unreadNotifications: 0
+                    )
                 }
             case .timetable:
                 let dayKey = ClassicDates.key(timetableDay)
@@ -462,6 +487,13 @@ struct ContentView: View {
                 save()
             }
         }
+    }
+
+    private var isoNow: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return formatter.string(from: .now)
     }
 }
 
