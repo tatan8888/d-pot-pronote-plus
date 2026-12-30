@@ -6,12 +6,14 @@ import WidgetKit
 enum WatchComplicationStore {
     static let nextLessonKind = "PronotePlusNextLesson"
     static let dayEndKind = "PronotePlusDayEnd"
-    private static let group = "group.com.pronoteplus.app.watchkitapp"
     private static let cacheName = "watch-complications.json"
 
     private static var cacheURL: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
-            .appendingPathComponent(cacheName)
+        let bundle = Bundle.main
+        let companion = bundle.object(forInfoDictionaryKey: "WKCompanionAppBundleIdentifier") as? String
+        return WatchComplicationGroup.candidates(bundleID: bundle.bundleIdentifier, companionID: companion)
+            .lazy.compactMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+            .first?.appendingPathComponent(cacheName)
     }
 
     static func save(_ snapshot: WatchSchoolSnapshot?) {
@@ -35,6 +37,21 @@ enum WatchComplicationStore {
     }
 }
 #endif
+
+enum WatchComplicationGroup {
+    static func candidates(bundleID: String?, companionID: String?) -> [String] {
+        // WatchBridge grants group.<signed iPhone bundle ID> to the app and widget.
+        // The extension identifies the same host by removing its Watch suffix.
+        let suffixes = [".watchkitapp.widgets", ".watchkitapp"]
+        let inferredHost = bundleID.flatMap { id in
+            suffixes.first(where: { id.hasSuffix($0) }).map { String(id.dropLast($0.count)) }
+        }
+        let hosts = [companionID, inferredHost].compactMap { $0 }.filter { !$0.isEmpty }
+        let groups = hosts.map { "group." + $0 } + ["group.com.pronoteplus.app.watchkitapp"]
+        var seen = Set<String>()
+        return groups.filter { seen.insert($0).inserted }
+    }
+}
 
 struct WatchComplicationSchedule: Codable, Equatable {
     struct Lesson: Codable, Equatable {

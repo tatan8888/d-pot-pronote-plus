@@ -120,6 +120,17 @@ jobs:
           precondition(schedule.dayEnd(at: today.addingTimeInterval(-3600), calendar: calendar) == .unavailable)
           let transitions = schedule.transitionDates(after: today, calendar: calendar)
           precondition(transitions.prefix(4).elementsEqual([today, classStart, classEnd, tomorrow]))
+          let reopening = calendar.date(byAdding: .day, value: 10, to: today)!
+          let firstClass = reopening.addingTimeInterval(9 * 3600)
+          let holiday = WatchSchoolSnapshot(account: "test", updatedAt: today,
+              days: [.init(date: today, lessons: []), .init(date: reopening, lessons: [
+                lesson("Rentrée", start: firstClass, end: firstClass.addingTimeInterval(3600))
+              ])], homework: [], periods: [], currentPeriod: nil, options: .init())
+          precondition(WatchComplicationSchedule(snapshot: holiday).nextLesson(after: today)?.start == firstClass)
+          let host = "com.pronoteplus.app.TEAM"
+          let appGroups = WatchComplicationGroup.candidates(bundleID: host + ".watchkitapp", companionID: host)
+          let widgetGroups = WatchComplicationGroup.candidates(bundleID: host + ".watchkitapp.widgets", companionID: nil)
+          precondition(appGroups == widgetGroups && appGroups.first == "group." + host)
           SWIFT
           xcrun swiftc ios/Shared/WatchSchoolSnapshot.swift ios/Shared/WatchComplicationStore.swift \
             "$RUNNER_TEMP/complication-check/main.swift" -o "$RUNNER_TEMP/complication-check/run"
