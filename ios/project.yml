@@ -32,6 +32,7 @@ targets:
       - path: Widget
         excludes: ["Info.plist", "*.entitlements"]
       - path: Shared
+        excludes: ["WatchSchool*.swift", "WatchComplicationStore.swift"]
       - path: PronotePlus/Models/Models.swift
     settings:
       base:

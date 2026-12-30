@@ -35,22 +35,8 @@ struct WatchSchoolSettings: View {
             Toggle("Cours et salle", isOn: $schedule)
             Toggle("Devoirs", isOn: $homework)
             Toggle("Notes et moyennes", isOn: $grades)
-            Picker("Thème Watch", selection: $theme) {
-                ForEach(WatchSchoolSnapshot.Theme.allCases) { Text($0.rawValue).tag($0) }
-            }
-            Picker("Fond Watch", selection: $background) {
-                ForEach(WatchSchoolSnapshot.Background.allCases) { Text($0.rawValue).tag($0) }
-            }
-            Toggle("Animations", isOn: $animations)
-            Button("Aperçu interactif") { showPreview = true }
-            DisclosureGroup("Alertes de cours sur iPhone et Watch") {
-                Toggle("Professeur absent", isOn: $absences)
-                Toggle("Cours annulé ou retiré", isOn: $cancellations)
-                Toggle("Changement de salle", isOn: $rooms)
-                Toggle("Changement d’horaire", isOn: $times)
-                Text("Ces réglages filtrent les alertes locales Pronote+. Active aussi leur recopie dans Watch → Notifications.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
+            appearanceControls
+            alertControls
             Text("Les réglages et la copie des données sont envoyés à la montre lorsqu’elle est disponible.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
@@ -58,6 +44,28 @@ struct WatchSchoolSettings: View {
         .onChange(of: selection) { _, _ in onChange() }
         .sheet(isPresented: $showPreview) {
             WatchSchoolPreview(options: selection)
+        }
+    }
+
+    @ViewBuilder private var appearanceControls: some View {
+        Picker("Thème Watch", selection: $theme) {
+            ForEach(WatchSchoolSnapshot.Theme.allCases) { Text($0.rawValue).tag($0) }
+        }
+        Picker("Fond Watch", selection: $background) {
+            ForEach(WatchSchoolSnapshot.Background.allCases) { Text($0.rawValue).tag($0) }
+        }
+        Toggle("Animations", isOn: $animations)
+        Button("Aperçu interactif") { showPreview = true }
+    }
+
+    private var alertControls: some View {
+        DisclosureGroup("Alertes de cours sur iPhone et Watch") {
+            Toggle("Professeur absent", isOn: $absences)
+            Toggle("Cours annulé ou retiré", isOn: $cancellations)
+            Toggle("Changement de salle", isOn: $rooms)
+            Toggle("Changement d’horaire", isOn: $times)
+            Text("Ces réglages filtrent les alertes locales Pronote+. Active aussi leur recopie dans Watch → Notifications.")
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 }

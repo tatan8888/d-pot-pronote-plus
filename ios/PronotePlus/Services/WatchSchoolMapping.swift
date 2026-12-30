@@ -1,5 +1,13 @@
 import Foundation
 
+struct WatchScheduleRefresh {
+    let account: String
+    let firstDay: Date
+    let lessons: [LessonItem]
+
+    static let event = Notification.Name("watchScheduleRefreshed")
+}
+
 extension WatchSchoolSnapshot {
     init(account: String?, school: ClassicSnapshot, homework: [LocalHomework], options: Options) {
         self.account = account

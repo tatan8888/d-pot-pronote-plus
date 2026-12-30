@@ -106,6 +106,79 @@ enum ENTHomeworkReader {
         }
       }
     }
+    // On the overview, the assignment link may contain only a short title.
+    // Follow public-facing links on the same origin using the current session.
+    const detailJobs = [];
+    for (const root of roots) {
+      for (const a of Array.from(root.querySelectorAll('a[href]')).slice(0, 1200)) {
+        const label = clean(a.textContent || a.getAttribute('aria-label'));
+        if (!label || /^(travail a faire|cahier de textes|plus de details|fait|a faire)$/.test(normalize(label))) continue;
+        let url;
+        try { url = new URL(a.href, location.href); } catch (_) { continue; }
+        if (url.protocol !== 'https:' || url.origin !== location.origin ||
+            url.pathname === location.pathname && url.search === location.search) continue;
+        if (/connexion|deconnexion|logout|login|marquer|statut|supprimer|download|telecharg/i.test(url.pathname) ||
+            [...url.searchParams.keys()].some(key => /token|ticket|session|code|action/i.test(key))) continue;
+        const matching = items.filter(item => normalize(item.instructions.split('\n')[0]) === normalize(label));
+        if (!matching.length) continue;
+        let node = a.parentElement, item;
+        for (let depth = 0; node && depth < 6; depth++, node = node.parentElement) {
+          if (/^(BODY|MAIN|HTML|NAV|HEADER|FOOTER)$/.test(node.tagName)) break;
+          const text = String(node.innerText || node.textContent);
+          if (text.length > 7000) break;
+          const dates = text.split('\n').map(line => clean(line).match(dueHeading)).filter(Boolean);
+          if (dates.length > 1) break;
+          const subject = node.getAttribute('data-subject') || text;
+          const due = dates.length ? parseDate(dates[0][1], true) :
+            parseDate(node.getAttribute('data-due-date') || node.getAttribute('data-deadline'), true);
+          const matches = matching.filter(entry => normalize(subject).includes(normalize(entry.subject)) &&
+            (!due || due === entry.date));
+          if (matches.length === 1) { item = matches[0]; break; }
+        }
+        if (item && !detailJobs.some(job => job.item === item)) detailJobs.push({item, url: url.href});
+      }
+    }
+    const readDetail = detail => {
+      const candidates = [...detail.querySelectorAll(
+        '[data-instructions], [class*="consigne"], [class*="description"], [class*="enonce"], [class*="contenu-travail"]'
+      )];
+      for (const heading of detail.querySelectorAll('h2,h3,h4,dt,legend,[role="heading"]')) {
+        if (/^(consigne[s]?|description|enonce|contenu du travail)$/.test(normalize(heading.textContent)) &&
+            heading.nextElementSibling) candidates.push(heading.nextElementSibling);
+      }
+      for (const element of candidates) {
+        if (element.closest('nav,header,footer,aside,[role="navigation"]')) continue;
+        const copy = element.cloneNode(true);
+        for (const unwanted of copy.querySelectorAll('script,style,button,input,[aria-hidden="true"]')) unwanted.remove();
+        for (const line of copy.querySelectorAll('br,p,li,div')) line.after(copy.ownerDocument.createTextNode('\n'));
+        const content = String(copy.getAttribute('data-instructions') || copy.textContent)
+          .split(/\n+/).map(clean).filter(Boolean).join('\n');
+        if (content.length > 8 && content.length <= 16000) return content;
+      }
+      return '';
+    };
+    const queue = detailJobs.slice(0, 16);
+    async function readDetails() {
+      for (let job; (job = queue.shift());) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        try {
+          const response = await fetch(job.url, {credentials: 'same-origin', redirect: 'error', signal: controller.signal});
+          if (!response.ok || !(response.headers.get('content-type') || '').includes('text/html')) continue;
+          const html = await response.text();
+          if (html.length > 1500000) continue;
+          const detail = new DOMParser().parseFromString(html, 'text/html');
+          const instructions = readDetail(detail);
+          if (instructions && normalize(instructions) !== normalize(job.item.instructions) &&
+              !normalize(job.item.instructions).includes(normalize(instructions))) {
+            job.item.instructions += '\n' + instructions;
+          }
+        } catch (_) {
+          // Keep the overview when the assignment detail is unavailable.
+        } finally { clearTimeout(timer); }
+      }
+    }
+    if (queue.length) await Promise.all([readDetails(), readDetails(), readDetails(), readDetails()]);
     const empty = homeworkPage && roots.some(root => {
       const main = root.querySelector('main,[role="main"]') || root.body;
       return /aucun (?:travail|devoir)|pas de (?:travail a faire|devoir)/.test(normalize(main?.innerText || main?.textContent));

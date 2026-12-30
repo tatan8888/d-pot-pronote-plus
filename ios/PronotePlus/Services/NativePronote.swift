@@ -750,11 +750,16 @@ final class NativePronote {
                           "upcoming_homework": Array(h.prefix(5)), "unread_notifications": 0]
             case "/notifications":
                 let g = try await grades(w)
-                let l = try await lessons(w, days: 7)
+                let firstDay = Calendar.current.startOfDay(for: .now)
+                let l = try await lessons(w, days: 7, from: firstDay)
                 if let data = try? JSONSerialization.data(withJSONObject: l),
                    let schedule = try? JSONDecoder().decode([LessonItem].self, from: data) {
                     SharedSchedule.save(schedule)
                     await ScheduleLiveController.shared.update(schedule)
+                    if let account = cacheIdentifier {
+                        let refresh = WatchScheduleRefresh(account: account, firstDay: firstDay, lessons: schedule)
+                        NotificationCenter.default.post(name: WatchScheduleRefresh.event, object: refresh)
+                    }
                 }
                 let h = try? await homework(w)
                 let info = try? await information(w)

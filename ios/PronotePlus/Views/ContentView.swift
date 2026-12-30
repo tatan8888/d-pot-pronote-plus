@@ -109,6 +109,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .id(scrollID)
+                .scrollBounceBehavior(.basedOnSize)
                 .refreshable { await load(force: true) }
                 if page == .grades, let period {
                     averageFooter(period)
@@ -212,8 +213,14 @@ struct ContentView: View {
         }
     }
 
+    private var watchScheduleLayout: some View {
+        activeLayout.onReceive(NotificationCenter.default.publisher(for: WatchScheduleRefresh.event)) { notice in
+            if let refresh = notice.object as? WatchScheduleRefresh { applyWatchScheduleRefresh(refresh) }
+        }
+    }
+
     private var loadingLayout: some View {
-        activeLayout
+        watchScheduleLayout
         .task(id: loadKey + "|" + String(network.isOnline)) { await load() }
         .task(id: String(study.options.calendar) + "|" + String(network.isOnline) + "|" + String(api.isConnected) + "|" + (api.cacheIdentifier ?? "")) {
             if study.options.calendar { await StudyCalendarExporter.shared.refresh(api: api) }
@@ -577,6 +584,14 @@ struct ContentView: View {
             snapshot.schedules[key] = rows
         }
         if study.options.calendar && network.isOnline { StudyCalendarExporter.shared.sync(lessons) }
+    }
+
+    private func applyWatchScheduleRefresh(_ refresh: WatchScheduleRefresh) {
+        guard activeCache == refresh.account, api.cacheIdentifier == refresh.account else { return }
+        let rows = Dictionary(grouping: refresh.lessons, by: { String($0.start.prefix(10)) })
+        let keyList = (0..<7).map { ClassicDates.key(ClassicDates.adding($0, to: refresh.firstDay)) }
+        for key in keyList { snapshot.schedules[key] = rows[key] ?? [] }
+        save()
     }
     private func mergeGrades(_ response: GradesResponse) {
         let old = snapshot.grades
