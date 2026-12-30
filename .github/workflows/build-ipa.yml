@@ -120,13 +120,34 @@ jobs:
           precondition(schedule.dayEnd(at: today.addingTimeInterval(-3600), calendar: calendar) == .unavailable)
           let transitions = schedule.transitionDates(after: today, calendar: calendar)
           precondition(transitions.prefix(4).elementsEqual([today, classStart, classEnd, tomorrow]))
+          let afternoonStart = classEnd.addingTimeInterval(3 * 3600)
+          let afternoon = lesson("Français", start: afternoonStart, end: afternoonStart.addingTimeInterval(3600))
+          let fullDay = WatchSchoolSnapshot(account: "test", updatedAt: today,
+              days: [.init(date: today, lessons: lessons + [afternoon])],
+              homework: [], periods: [], currentPeriod: nil, options: .init())
+          let fullSchedule = WatchComplicationSchedule(snapshot: fullDay)
+          let first = fullSchedule.days[0].lessons[0]
+          let last = fullSchedule.days[0].lessons[1]
+          precondition(fullSchedule.courseWindow(at: today) == .beforeClass(first))
+          precondition(fullSchedule.courseWindow(at: classStart) == .current(first, next: last))
+          precondition(fullSchedule.courseWindow(at: classEnd) == .breakTime(last))
+          precondition(fullSchedule.courseWindow(at: afternoonStart) == .current(last, next: nil))
+          precondition(fullSchedule.courseWindow(at: last.end) == .noUpcomingClass)
+          precondition(fullSchedule.transitionDates(after: classStart).contains(classEnd))
           let reopening = calendar.date(byAdding: .day, value: 10, to: today)!
           let firstClass = reopening.addingTimeInterval(9 * 3600)
           let holiday = WatchSchoolSnapshot(account: "test", updatedAt: today,
               days: [.init(date: today, lessons: []), .init(date: reopening, lessons: [
                 lesson("Rentrée", start: firstClass, end: firstClass.addingTimeInterval(3600))
               ])], homework: [], periods: [], currentPeriod: nil, options: .init())
-          precondition(WatchComplicationSchedule(snapshot: holiday).nextLesson(after: today)?.start == firstClass)
+          let holidaySchedule = WatchComplicationSchedule(snapshot: holiday)
+          precondition(holidaySchedule.nextLesson(after: today)?.start == firstClass)
+          precondition(holiday.preferredDayIndex(at: today) == 1)
+          precondition(holiday.preferredDayIndex(at: firstClass.addingTimeInterval(3600)) == nil)
+          let oldAppearance = try JSONDecoder().decode(WatchSchoolSnapshot.Appearance.self,
+              from: Data(#"{"theme":"Persona 5","background":"Motifs","animations":true}"#.utf8))
+          precondition(oldAppearance.selectedMotif == .diagonal && oldAppearance.animationStyle == .fade)
+          precondition(holidaySchedule.courseWindow(at: today) == .returning(holidaySchedule.days[1].lessons[0]))
           let host = "com.pronoteplus.app.TEAM"
           let appGroups = WatchComplicationGroup.candidates(bundleID: host + ".watchkitapp", companionID: host)
           let widgetGroups = WatchComplicationGroup.candidates(bundleID: host + ".watchkitapp.widgets", companionID: nil)
@@ -200,7 +221,7 @@ jobs:
           xcrun simctl bootstatus "$DEVICE" -b
           xcrun simctl install "$DEVICE" "$RUNNER_TEMP/watch-preview-derived/Build/Products/Debug-watchsimulator/PronoteWatch.app"
           mkdir -p "$RUNNER_TEMP/watch-previews"
-          for PAGE in Pronote+ Cours Devoirs Notes Réglages Persona3 Persona4 Persona5; do
+          for PAGE in Pronote+ Cours Devoirs Notes Réglages Aero Persona3 Persona4 Persona5 Royal; do
             SIMCTL_CHILD_PRONOTE_WATCH_DEMO="$PAGE" xcrun simctl launch --terminate-running-process "$DEVICE" com.pronoteplus.app.watchkitapp
             sleep 2
             xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/watch-previews/$PAGE.png"

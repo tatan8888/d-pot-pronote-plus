@@ -6,7 +6,12 @@ struct WatchSchoolSettings: View {
     @AppStorage("watch.grades") private var grades = true
     @AppStorage("watch.theme") private var theme: WatchSchoolSnapshot.Theme = .classic
     @AppStorage("watch.background") private var background: WatchSchoolSnapshot.Background = .gradient
-    @AppStorage("watch.animations") private var animations = true
+    @AppStorage("watch.animationStyle") private var animationStyle = ""
+    @AppStorage("watch.motif") private var motif = ""
+    @AppStorage("watch.motifIntensity") private var intensity = 0.45
+    @AppStorage("watch.cardOpacity") private var cardOpacity = 0.94
+    @AppStorage("watch.accent") private var accent: WatchSchoolSnapshot.Accent = .theme
+    @AppStorage("watch.adaptiveHome") private var adaptiveHome = true
     @AppStorage("watch.alerts.cancellations") private var cancellations = true
     @AppStorage("watch.alerts.rooms") private var rooms = true
     @AppStorage("watch.alerts.times") private var times = true
@@ -16,17 +21,30 @@ struct WatchSchoolSettings: View {
 
     static var options: WatchSchoolSnapshot.Options {
         let defaults = UserDefaults.standard
+        let appearance = WatchSchoolSnapshot.Appearance(
+            theme: WatchSchoolSnapshot.Theme(rawValue: defaults.string(forKey: "watch.theme") ?? "") ?? .classic,
+            background: WatchSchoolSnapshot.Background(rawValue: defaults.string(forKey: "watch.background") ?? "") ?? .gradient,
+            animations: defaults.object(forKey: "watch.animations") as? Bool ?? true,
+            animation: WatchSchoolSnapshot.AnimationStyle(rawValue: defaults.string(forKey: "watch.animationStyle") ?? ""),
+            motif: WatchSchoolSnapshot.Motif(rawValue: defaults.string(forKey: "watch.motif") ?? ""),
+            intensity: defaults.object(forKey: "watch.motifIntensity") as? Double ?? 0.45,
+            cardOpacity: defaults.object(forKey: "watch.cardOpacity") as? Double ?? 0.94,
+            accent: WatchSchoolSnapshot.Accent(rawValue: defaults.string(forKey: "watch.accent") ?? "") ?? .theme,
+            adaptiveHome: defaults.object(forKey: "watch.adaptiveHome") as? Bool ?? true
+        )
         return .init(schedule: defaults.object(forKey: "watch.schedule") as? Bool ?? true,
                      homework: defaults.object(forKey: "watch.homework") as? Bool ?? true,
                      grades: defaults.object(forKey: "watch.grades") as? Bool ?? true,
-                     appearance: .init(theme: WatchSchoolSnapshot.Theme(rawValue: defaults.string(forKey: "watch.theme") ?? "") ?? .classic,
-                                       background: WatchSchoolSnapshot.Background(rawValue: defaults.string(forKey: "watch.background") ?? "") ?? .gradient,
-                                       animations: defaults.object(forKey: "watch.animations") as? Bool ?? true))
+                     appearance: appearance)
     }
 
     private var selection: WatchSchoolSnapshot.Options {
         .init(schedule: schedule, homework: homework, grades: grades,
-              appearance: .init(theme: theme, background: background, animations: animations))
+              appearance: .init(theme: theme, background: background,
+                                animations: UserDefaults.standard.object(forKey: "watch.animations") as? Bool ?? true,
+                                animation: .init(rawValue: animationStyle), motif: .init(rawValue: motif),
+                                intensity: intensity, cardOpacity: cardOpacity, accent: accent,
+                                adaptiveHome: adaptiveHome))
     }
 
     var body: some View {
@@ -51,11 +69,31 @@ struct WatchSchoolSettings: View {
         Picker("Thème Watch", selection: $theme) {
             ForEach(WatchSchoolSnapshot.Theme.allCases) { Text($0.rawValue).tag($0) }
         }
+        .onChange(of: theme) { _, value in background = value.suggestedBackground }
         Picker("Fond Watch", selection: $background) {
             ForEach(WatchSchoolSnapshot.Background.allCases) { Text($0.rawValue).tag($0) }
         }
-        Toggle("Animations", isOn: $animations)
+        appearanceDetails
+        Toggle("Accueil adaptatif", isOn: $adaptiveHome)
         Button("Aperçu interactif") { showPreview = true }
+    }
+
+    private var appearanceDetails: some View {
+        DisclosureGroup("Personnaliser le thème") {
+            Picker("Motif", selection: $motif) {
+                Text("Par défaut").tag("")
+                ForEach(WatchSchoolSnapshot.Motif.allCases) { Text($0.rawValue).tag($0.rawValue) }
+            }
+            Slider(value: $intensity, in: 0...1, step: 0.05) { Text("Intensité du motif") }
+            Slider(value: $cardOpacity, in: 0.65...1, step: 0.05) { Text("Opacité des cartes") }
+            Picker("Couleur d’accent", selection: $accent) {
+                ForEach(WatchSchoolSnapshot.Accent.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Animation", selection: $animationStyle) {
+                Text("Par défaut").tag("")
+                ForEach(WatchSchoolSnapshot.AnimationStyle.allCases) { Text($0.rawValue).tag($0.rawValue) }
+            }
+        }
     }
 
     private var alertControls: some View {

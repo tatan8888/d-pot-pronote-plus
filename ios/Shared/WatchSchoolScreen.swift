@@ -11,21 +11,49 @@ struct WatchSchoolScreen: View {
     var onAppearance: (WatchSchoolSnapshot.Appearance?) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var page: Page = .home
-    @State private var dayIndex: Int?
+    @State private var selectedDay: Date?
     @State private var periodID: String?
     @State private var taskID: String?
     @State private var gradeID: String?
     @State private var subject: String?
     @State private var subjectView = true
+    @State private var showsAppearanceDetails = false
+    @State private var focusedLesson: WatchSchoolSnapshot.Lesson?
 
     private enum Page: String {
         case home = "Pronote+", courses = "Cours", homework = "Devoirs", grades = "Notes", settings = "Réglages"
     }
 
     private var appearance: WatchSchoolSnapshot.Appearance { appearanceOverride ?? options.appearance ?? .init() }
-    private var accent: Color { palette.accent }
-    private var surface: Color { palette.surface }
+    private var accent: Color {
+        switch appearance.accent ?? .theme {
+        case .theme: return palette.accent
+        case .mint: return Color(red: 0.39, green: 0.92, blue: 0.77)
+        case .ice: return Color(red: 0.48, green: 0.82, blue: 1)
+        case .amber: return Color(red: 1, green: 0.82, blue: 0.40)
+        case .red: return Color(red: 1, green: 0.42, blue: 0.49)
+        case .ivory: return Color(red: 1, green: 0.94, blue: 0.81)
+        }
+    }
+    private var surface: Color { palette.surface.opacity(min(max(appearance.cardOpacity ?? 0.94, 0.65), 1)) }
     private var palette: WatchSchoolPalette { .init(theme: appearance.theme) }
+    private var royal: Bool { appearance.theme == .persona5royal }
+    private var headerLift: CGFloat {
+        #if os(watchOS)
+        12
+        #else
+        0
+        #endif
+    }
+    private var pageTransition: AnyTransition {
+        guard !reduceMotion else { return .identity }
+        switch appearance.animationStyle {
+        case .none: return .identity
+        case .fade: return .opacity
+        case .slide: return .offset(x: 18).combined(with: .opacity)
+        case .pulse: return .scale(scale: 0.96, anchor: .top).combined(with: .opacity)
+        }
+    }
     private var locale: Locale { Locale(identifier: "fr_FR") }
     private var days: [WatchSchoolSnapshot.Day] { data?.days ?? [] }
     private var homework: [WatchSchoolSnapshot.Homework] { data?.homework ?? [] }
@@ -47,7 +75,7 @@ struct WatchSchoolScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 12).padding(.bottom, 4)
+            header.padding(.horizontal, 10).padding(.bottom, 2)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     switch visiblePage {
@@ -64,15 +92,36 @@ struct WatchSchoolScreen: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .id(visiblePage)
-            .transition(.opacity)
+            .transition(pageTransition)
         }
+        .padding(.top, -headerLift)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .foregroundStyle(.white)
+        .foregroundStyle(royal ? Color(red: 1, green: 0.95, blue: 0.83) : .white)
         .tint(accent)
-        .background(WatchSchoolBackground(palette: palette, style: appearance.background).ignoresSafeArea())
+        .background(WatchSchoolArtwork(style: appearance.background, motif: appearance.selectedMotif,
+                                      intensity: appearance.intensity ?? 0.45, accent: accent,
+                                      base: palette.base).ignoresSafeArea())
         .preferredColorScheme(.dark)
         .onAppear {
             if let demoPage, let initial = Page(rawValue: demoPage) { page = initial }
+        }
+        .onOpenURL { url in
+            guard url.scheme == "pronoteplus-watch", url.host == "courses" else { return }
+            let next = days.flatMap(\.lessons).filter { $0.isClass && $0.start > .now }
+                .min { $0.start < $1.start }
+            selectedDay = next?.start
+            navigate(.courses)
+            focusedLesson = next
+        }
+        .sheet(item: $focusedLesson) { lesson in
+            ScrollView {
+                card {
+                    Text(lesson.subject).font(.headline)
+                    Text(dayLabel(lesson.start) + " · " + time(lesson.start))
+                        .font(.caption).foregroundStyle(accent)
+                    lessonDetails(lesson)
+                }.padding(8)
+            }
         }
     }
 
@@ -80,17 +129,21 @@ struct WatchSchoolScreen: View {
         HStack(spacing: 5) {
             if visiblePage != .home {
                 Button { navigate(.home) } label: {
-                    Image(systemName: "chevron.left").frame(minWidth: 28, minHeight: 32)
+                    Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                        .background(surface.opacity(0.7), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(accent)
                 .accessibilityLabel("Accueil")
             }
-            Text(visiblePage.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(royal ? visiblePage.rawValue.uppercased() : visiblePage.rawValue)
+                .font(.system(.headline, design: royal ? .monospaced : .default, weight: royal ? .heavy : .semibold))
+                .lineLimit(1).minimumScaleFactor(0.75).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             if visiblePage == .home {
                 Button { navigate(.settings) } label: {
-                    Image(systemName: "gearshape").frame(width: 34, height: 32)
+                    Image(systemName: "gearshape").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(accent)
@@ -103,7 +156,8 @@ struct WatchSchoolScreen: View {
         VStack(alignment: .leading, spacing: 8) {
             if options.schedule {
                 TimelineView(.everyMinute) { context in
-                    nextLesson(at: context.date)
+                    if appearance.adaptiveHome ?? true { adaptiveLesson(at: context.date) }
+                    else { nextLesson(at: context.date) }
                 }
             }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
@@ -146,18 +200,73 @@ struct WatchSchoolScreen: View {
         }
     }
 
+    private func adaptiveLesson(at now: Date) -> some View {
+        let lessons = days.flatMap(\.lessons).filter(\.isClass).sorted { $0.start < $1.start }
+        let current = lessons.first { $0.start <= now && $0.end > now }
+        let following = lessons.first { $0.start > now }
+        let nextToday = following.map { Calendar.current.isDate($0.start, inSameDayAs: now) } ?? false
+        let isBreak = current == nil && nextToday &&
+            lessons.contains { $0.end <= now && Calendar.current.isDate($0.end, inSameDayAs: now) }
+        let target = following ?? current
+        return Button {
+            selectedDay = target.map(\.start)
+            navigate(.courses)
+        } label: {
+            card {
+                if let current {
+                    Label("Cours en cours", systemImage: "clock").font(.caption2.weight(.semibold)).foregroundStyle(accent)
+                    Text(current.subject).font(.headline)
+                    countdown(until: current.end, from: now)
+                } else if isBreak, let following {
+                    Label("Reprise dans", systemImage: "clock")
+                        .font(.caption2.weight(.semibold)).foregroundStyle(accent)
+                    Text(timerInterval: now...following.start, countsDown: true)
+                        .monospacedDigit().font(.caption.weight(.semibold))
+                } else {
+                    Label(nextToday ? "Prochain cours" : "Prochain jour de cours", systemImage: "calendar")
+                        .font(.caption2.weight(.semibold)).foregroundStyle(accent)
+                }
+                if let following {
+                    if current != nil { Divider().overlay(accent.opacity(0.24)) }
+                    Text(following.subject).font(current == nil ? .headline : .caption.weight(.semibold))
+                    Text(followingDetails(following, at: now)).font(.caption2).foregroundStyle(.secondary)
+                } else {
+                    Text("Emploi du temps à synchroniser.").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }.buttonStyle(.plain)
+    }
+
+    private func countdown(until end: Date, from now: Date) -> some View {
+        HStack(spacing: 4) {
+            Text("Encore")
+            Text(timerInterval: now...end, countsDown: true).monospacedDigit()
+                .multilineTextAlignment(.leading)
+        }.font(.caption2).foregroundStyle(accent)
+    }
+
+    private func followingDetails(_ lesson: WatchSchoolSnapshot.Lesson, at date: Date) -> String {
+        let day = Calendar.current.isDate(lesson.start, inSameDayAs: date) ? "" : dayLabel(lesson.start)
+        return [day, time(lesson.start), lesson.room.isEmpty ? "" : "Salle " + lesson.room]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     private func nav(_ destination: Page, icon: String, tint: Color) -> some View {
-        Button { navigate(destination) } label: {
+        Button {
+            if destination == .courses { selectedDay = nil }
+            navigate(destination)
+        } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon).font(.caption2).foregroundStyle(tint)
                 Text(destination.rawValue).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
-            }.frame(maxWidth: .infinity, minHeight: 42)
-                .background(surface, in: RoundedRectangle(cornerRadius: 12))
+            }.frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+                .background { panelBackground(radius: 12) }
         }.buttonStyle(.plain)
     }
 
     private func navigate(_ destination: Page) {
-        withAnimation(appearance.animations && !reduceMotion ? .easeOut(duration: 0.19) : nil) {
+        withAnimation(appearance.animationStyle != .none && !reduceMotion ? .easeOut(duration: 0.21) : nil) {
             taskID = nil
             gradeID = nil
             subject = nil
@@ -170,7 +279,7 @@ struct WatchSchoolScreen: View {
         ForEach(WatchSchoolSnapshot.Theme.allCases) { theme in
             settingChoice(theme.rawValue, selected: theme == appearance.theme,
                           color: WatchSchoolPalette(theme: theme).accent) {
-                updateAppearance { $0.theme = theme }
+                updateAppearance { $0.theme = theme; $0.background = theme.suggestedBackground }
             }
         }
         Text("Fond").font(.caption).foregroundStyle(.secondary)
@@ -179,8 +288,24 @@ struct WatchSchoolScreen: View {
                 updateAppearance { $0.background = background }
             }
         }
-        settingChoice("Animations", selected: appearance.animations) {
-            updateAppearance { $0.animations.toggle() }
+        settingChoice("Personnalisation", selected: showsAppearanceDetails) { showsAppearanceDetails.toggle() }
+        if showsAppearanceDetails {
+            Picker("Motif", selection: appearanceBinding(\.motif, default: appearance.selectedMotif)) {
+                ForEach(WatchSchoolSnapshot.Motif.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Text("Intensité du motif").font(.caption2)
+            Slider(value: appearanceBinding(\.intensity, default: 0.45), in: 0...1, step: 0.1)
+                .accessibilityLabel("Intensité du motif")
+            Text("Opacité des cartes").font(.caption2)
+            Slider(value: appearanceBinding(\.cardOpacity, default: 0.94), in: 0.65...1, step: 0.05)
+                .accessibilityLabel("Opacité des cartes")
+            Picker("Couleur d’accent", selection: appearanceBinding(\.accent, default: .theme)) {
+                ForEach(WatchSchoolSnapshot.Accent.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Animation", selection: appearanceBinding(\.animation, default: appearance.animationStyle)) {
+                ForEach(WatchSchoolSnapshot.AnimationStyle.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Toggle("Accueil adaptatif", isOn: appearanceBinding(\.adaptiveHome, default: true))
         }
         if appearanceOverride != nil {
             Button("Reprendre les réglages de l’iPhone") { onAppearance(nil) }
@@ -197,32 +322,40 @@ struct WatchSchoolScreen: View {
                 Spacer(minLength: 4)
                 if selected { Image(systemName: "checkmark").font(.caption2).foregroundStyle(accent) }
             }
-            .padding(.horizontal, 9).frame(minHeight: 40)
-            .background(surface, in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 9).frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .background { panelBackground(radius: 10) }
         }.buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func appearanceBinding<Value>(_ key: WritableKeyPath<WatchSchoolSnapshot.Appearance, Value?>,
+                                          default fallback: Value) -> Binding<Value> {
+        Binding(get: { appearance[keyPath: key] ?? fallback },
+                set: { value in updateAppearance { $0[keyPath: key] = value } })
     }
 
     private func updateAppearance(_ update: (inout WatchSchoolSnapshot.Appearance) -> Void) {
         var value = appearance
         update(&value)
-        withAnimation(reduceMotion || !value.animations ? nil : .easeInOut(duration: 0.24)) {
+        withAnimation(reduceMotion || value.animationStyle == .none ? nil : .easeInOut(duration: 0.24)) {
             onAppearance(value)
         }
     }
 
     @ViewBuilder private var courses: some View {
-        let fallback = days.firstIndex { Calendar.current.startOfDay(for: $0.date) >= Calendar.current.startOfDay(for: .now) }
-            ?? max(days.count - 1, 0)
-        let index = min(dayIndex ?? fallback, max(days.count - 1, 0))
-        if days.indices.contains(index) {
+        let fallback = data?.preferredDayIndex(at: .now)
+        let chosen = selectedDay.flatMap { chosen in days.firstIndex { Calendar.current.isDate($0.date, inSameDayAs: chosen) } }
+        if let index = chosen ?? fallback, days.indices.contains(index) {
             let day = days[index]
             HStack {
-                arrow("chevron.left", label: "Jour précédent", enabled: index > 0) { dayIndex = index - 1 }
-                Spacer(minLength: 0)
-                Text(dayLabel(day.date)).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
-                Spacer(minLength: 0)
-                arrow("chevron.right", label: "Jour suivant", enabled: index + 1 < days.count) { dayIndex = index + 1 }
+                arrow("chevron.left", label: "Jour précédent", enabled: index > 0) { selectedDay = days[index - 1].date }
+                Button { selectedDay = nil } label: {
+                    Text(dayLabel(day.date)).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+                        .lineLimit(2).minimumScaleFactor(0.75)
+                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityHint("Revenir au prochain jour de cours")
+                arrow("chevron.right", label: "Jour suivant", enabled: index + 1 < days.count) { selectedDay = days[index + 1].date }
             }
             if day.lessons.isEmpty { empty("Aucun cours enregistré ce jour-là.") }
             ForEach(day.lessons) { lesson in
@@ -234,7 +367,13 @@ struct WatchSchoolScreen: View {
                     lessonDetails(lesson)
                 }
             }
-        } else { empty("Aucun cours dans la copie.") }
+        } else {
+            empty("Emploi du temps à synchroniser.")
+            if let last = days.last {
+                Button("Voir le dernier jour enregistré") { selectedDay = last.date }
+                    .font(.caption).buttonStyle(.bordered)
+            }
+        }
     }
 
     @ViewBuilder private func lessonDetails(_ lesson: WatchSchoolSnapshot.Lesson) -> some View {
@@ -379,7 +518,9 @@ struct WatchSchoolScreen: View {
 
     private func arrow(_ icon: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.caption).frame(width: 30, height: 34)
+            Image(systemName: icon).font(.body.weight(.semibold))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+                .background { panelBackground(radius: 12) }
         }.buttonStyle(.plain).foregroundStyle(accent).disabled(!enabled).opacity(enabled ? 1 : 0.3)
             .accessibilityLabel(label)
     }
@@ -387,8 +528,20 @@ struct WatchSchoolScreen: View {
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 4, content: content)
             .frame(maxWidth: .infinity, alignment: .leading).padding(10)
-            .background(surface, in: RoundedRectangle(cornerRadius: 13))
-            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(accent.opacity(0.12)))
+            .background { panelBackground(radius: 13) }
+    }
+
+    @ViewBuilder private func panelBackground(radius: CGFloat) -> some View {
+        if royal {
+            ZStack {
+                RoyalPanel().fill(accent.opacity(0.74)).offset(x: 2, y: 2)
+                RoyalPanel().fill(surface)
+                RoyalPanel().stroke(accent.opacity(0.85), lineWidth: 1.2)
+            }
+        } else {
+            RoundedRectangle(cornerRadius: radius).fill(surface)
+                .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(accent.opacity(0.12)))
+        }
     }
 
     private func empty(_ message: String) -> some View {
@@ -431,31 +584,25 @@ private struct WatchSchoolPalette {
             accent = Color(red: 1, green: 0.40, blue: 0.45)
             base = Color(red: 0.13, green: 0.025, blue: 0.045)
             surface = Color(red: 0.23, green: 0.08, blue: 0.115)
+        case .persona5royal:
+            accent = Color(red: 1, green: 0.31, blue: 0.37)
+            base = Color(red: 0.12, green: 0.009, blue: 0.022)
+            surface = Color(red: 0.09, green: 0.04, blue: 0.05)
         }
     }
 }
 
-private struct WatchSchoolBackground: View {
-    let palette: WatchSchoolPalette
-    let style: WatchSchoolSnapshot.Background
-
-    var body: some View {
-        ZStack {
-            palette.base
-            if style != .solid {
-                LinearGradient(colors: [palette.accent.opacity(0.20), .clear, .black.opacity(0.24)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-            }
-            if style == .pattern {
-                Canvas { context, size in
-                    var lines = Path()
-                    for offset in stride(from: -size.height, through: size.width, by: 18) {
-                        lines.move(to: CGPoint(x: offset, y: 0))
-                        lines.addLine(to: CGPoint(x: offset + size.height, y: size.height))
-                    }
-                    context.stroke(lines, with: .color(palette.accent.opacity(0.15)), lineWidth: 2)
-                }
-            }
-        }.accessibilityHidden(true)
+private struct RoyalPanel: Shape {
+    func path(in rect: CGRect) -> Path {
+        let bevel = min(9, rect.height * 0.21, rect.width * 0.12)
+        return Path { path in
+            path.move(to: CGPoint(x: rect.minX + bevel, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - bevel))
+            path.addLine(to: CGPoint(x: rect.maxX - bevel, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + bevel))
+            path.closeSubpath()
+        }
     }
 }

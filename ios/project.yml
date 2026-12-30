@@ -48,8 +48,10 @@ targets:
     platform: watchOS
     sources:
       - path: WatchApp
+        excludes: ["Info.plist"]
       - path: Shared/WatchSchoolSnapshot.swift
       - path: Shared/WatchSchoolScreen.swift
+      - path: Shared/WatchSchoolArtwork.swift
       - path: Shared/WatchSchoolDemo.swift
       - path: Shared/WatchComplicationStore.swift
     dependencies:
@@ -59,6 +61,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.pronoteplus.app.watchkitapp
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: WatchApp/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: Pronote+
         INFOPLIST_KEY_WKApplication: YES
         INFOPLIST_KEY_WKCompanionAppBundleIdentifier: com.pronoteplus.app

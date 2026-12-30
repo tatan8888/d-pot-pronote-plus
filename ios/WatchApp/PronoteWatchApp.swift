@@ -19,11 +19,14 @@ struct PronoteWatchApp: App {
     @ViewBuilder private var screen: some View {
         #if targetEnvironment(simulator)
         if let page = ProcessInfo.processInfo.environment["PRONOTE_WATCH_DEMO"] {
-            let themes: [String: WatchSchoolSnapshot.Theme] = ["Persona3": .persona3, "Persona4": .persona4, "Persona5": .persona5]
+            let themes: [String: WatchSchoolSnapshot.Theme] = [
+                "Aero": .aero, "Persona3": .persona3, "Persona4": .persona4,
+                "Persona5": .persona5, "Royal": .persona5royal
+            ]
             let theme = themes[page]
             WatchSchoolScreen(data: .demo(), options: .init(), phoneReachable: false,
                               demoPage: theme == nil ? page : nil,
-                              appearanceOverride: theme.map { .init(theme: $0, background: .pattern) })
+                              appearanceOverride: theme.map { .init(theme: $0, background: $0.suggestedBackground) })
         } else {
             liveScreen
         }

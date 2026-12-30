@@ -6,6 +6,7 @@ import WidgetKit
 enum WatchComplicationStore {
     static let nextLessonKind = "PronotePlusNextLesson"
     static let dayEndKind = "PronotePlusDayEnd"
+    static let currentAndNextKind = "PronotePlusCurrentAndNext"
     private static let cacheName = "watch-complications.json"
 
     private static var cacheURL: URL? {
@@ -29,6 +30,7 @@ enum WatchComplicationStore {
         } catch { return }
         WidgetCenter.shared.reloadTimelines(ofKind: nextLessonKind)
         WidgetCenter.shared.reloadTimelines(ofKind: dayEndKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: currentAndNextKind)
     }
 
     static func read() -> WatchComplicationSchedule? {
@@ -73,6 +75,14 @@ struct WatchComplicationSchedule: Codable, Equatable {
         case finished
     }
 
+    enum CourseWindow: Equatable {
+        case current(Lesson, next: Lesson?)
+        case beforeClass(Lesson)
+        case breakTime(Lesson)
+        case returning(Lesson)
+        case noUpcomingClass
+    }
+
     let days: [Day]
 
     init(snapshot: WatchSchoolSnapshot) {
@@ -88,6 +98,18 @@ struct WatchComplicationSchedule: Codable, Equatable {
         days.lazy.flatMap(\.lessons).first { $0.start > date }
     }
 
+    func courseWindow(at date: Date, calendar: Calendar = .current) -> CourseWindow {
+        let next = nextLesson(after: date)
+        let lessons = days.flatMap(\.lessons)
+        if let current = lessons.last(where: { $0.start <= date && date < $0.end }) {
+            return .current(current, next: next)
+        }
+        guard let next else { return .noUpcomingClass }
+        guard calendar.isDate(next.start, inSameDayAs: date) else { return .returning(next) }
+        let afterClass = lessons.contains { $0.end <= date && calendar.isDate($0.end, inSameDayAs: date) }
+        return afterClass ? .breakTime(next) : .beforeClass(next)
+    }
+
     func dayEnd(at date: Date, calendar: Calendar = .current) -> DayEnd {
         guard let today = days.first(where: { calendar.isDate($0.date, inSameDayAs: date) }) else {
             return .unavailable
@@ -101,9 +123,8 @@ struct WatchComplicationSchedule: Codable, Equatable {
         let midnights = (1...7).compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
         let tomorrow = midnights.first ?? date
         let horizon = midnights.last ?? tomorrow
-        let starts = days.flatMap(\.lessons).map(\.start)
-        let dayEnds = days.compactMap { $0.lessons.map(\.end).max() }
-        let changes = (starts + dayEnds + midnights).filter { $0 > date && $0 <= horizon }
+        let courseBoundaries = days.flatMap(\.lessons).flatMap { [$0.start, $0.end] }
+        let changes = (courseBoundaries + midnights).filter { $0 > date && $0 <= horizon }
         return [date] + Set(changes).sorted()
     }
 }

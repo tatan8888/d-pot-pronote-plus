@@ -20,6 +20,15 @@ struct WatchSchoolSnapshot: Codable {
         var theme: Theme = .classic
         var background: Background = .gradient
         var animations = true
+        var animation: AnimationStyle? = nil
+        var motif: Motif? = nil
+        var intensity: Double? = nil
+        var cardOpacity: Double? = nil
+        var accent: Accent? = nil
+        var adaptiveHome: Bool? = nil
+
+        var animationStyle: AnimationStyle { animation ?? (animations ? .fade : .none) }
+        var selectedMotif: Motif { motif ?? (background == .pattern ? .diagonal : .none) }
     }
 
     enum Theme: String, Codable, CaseIterable, Identifiable {
@@ -28,15 +37,44 @@ struct WatchSchoolSnapshot: Codable {
         case persona3 = "Persona 3"
         case persona4 = "Persona 4"
         case persona5 = "Persona 5"
+        case persona5royal = "Persona 5 Royal"
 
         var id: String { rawValue }
+        var suggestedBackground: Background {
+            switch self {
+            case .classic: return .gradient
+            case .aero: return .aeroHills
+            case .persona3: return .blueCity
+            case .persona4: return .goldenSun
+            case .persona5, .persona5royal: return .redCollage
+            }
+        }
     }
 
     enum Background: String, Codable, CaseIterable, Identifiable {
         case solid = "Uni"
         case gradient = "Dégradé"
         case pattern = "Motifs"
+        case aeroHills = "Collines Aero"
+        case blueCity = "Ville bleue"
+        case goldenSun = "Soleil doré"
+        case redCollage = "Collage rouge"
 
+        var id: String { rawValue }
+    }
+
+    enum Motif: String, Codable, CaseIterable, Identifiable {
+        case none = "Aucun", diagonal = "Diagonales", dots = "Points", grid = "Quadrillage", stars = "Étoiles"
+        var id: String { rawValue }
+    }
+
+    enum AnimationStyle: String, Codable, CaseIterable, Identifiable {
+        case none = "Aucune", fade = "Fondu", slide = "Glissement", pulse = "Impulsion"
+        var id: String { rawValue }
+    }
+
+    enum Accent: String, Codable, CaseIterable, Identifiable {
+        case theme = "Du thème", mint = "Menthe", ice = "Glace", amber = "Ambre", red = "Rouge", ivory = "Ivoire"
         var id: String { rawValue }
     }
 
@@ -44,6 +82,10 @@ struct WatchSchoolSnapshot: Codable {
         var id: Date { date }
         let date: Date
         let lessons: [Lesson]
+    }
+
+    func preferredDayIndex(at now: Date) -> Int? {
+        days.firstIndex { day in day.lessons.contains { $0.isClass && $0.end > now } }
     }
 
     struct Lesson: Codable, Identifiable {

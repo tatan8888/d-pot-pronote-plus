@@ -11,6 +11,7 @@ private struct WatchScheduleEntry: TimelineEntry {
 
     var lesson: WatchComplicationSchedule.Lesson? { schedule?.nextLesson(after: date) }
     var dayEnd: WatchComplicationSchedule.DayEnd { schedule?.dayEnd(at: date) ?? .unavailable }
+    var courseWindow: WatchComplicationSchedule.CourseWindow? { schedule?.courseWindow(at: date) }
 }
 
 private struct WatchScheduleProvider: TimelineProvider {
@@ -146,6 +147,81 @@ private struct DayEndView: View {
     }
 }
 
+private struct CurrentAndNextView: View {
+    let entry: WatchScheduleEntry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            switch entry.courseWindow {
+            case .current(let lesson, let next):
+                HStack(spacing: 4) {
+                    Image(systemName: "clock").widgetAccentable()
+                    Text(lesson.subject).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(timerInterval: entry.date...lesson.end, countsDown: true)
+                        .monospacedDigit()
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 48, alignment: .trailing)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .accessibilityHint("Temps restant dans le cours")
+                }
+                .font(.caption.bold())
+                if let next {
+                    lessonSummary(next, prefix: "Ensuite")
+                } else {
+                    Text("Aucun cours suivant").font(.caption2)
+                }
+            case .beforeClass(let lesson):
+                heading("Premier cours", icon: "book.closed")
+                lessonSummary(lesson)
+            case .breakTime(let lesson):
+                heading("Pause · reprise", icon: "pause.circle")
+                lessonSummary(lesson)
+            case .returning(let lesson):
+                heading("Reprise des cours", icon: "calendar")
+                lessonSummary(lesson)
+            case .noUpcomingClass:
+                heading("Aucun cours à venir", icon: "calendar")
+            case nil:
+                heading("Cours à synchroniser", icon: "arrow.clockwise")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .containerBackground(for: .widget) { Color.clear }
+        .widgetURL(URL(string: "pronoteplus-watch://courses"))
+    }
+
+    private func heading(_ title: LocalizedStringKey, icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .font(.caption.bold())
+            .widgetAccentable()
+    }
+
+    private func lessonSummary(_ lesson: WatchComplicationSchedule.Lesson, prefix: String? = nil) -> some View {
+        let subject = prefix.map { "\($0) · \(lesson.subject)" } ?? lesson.subject
+        let time = Calendar.current.isDate(entry.date, inSameDayAs: lesson.start)
+            ? lesson.start.formatted(.dateTime.hour().minute())
+            : lesson.start.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
+        let details = lesson.room.isEmpty ? time : "\(time) · \(lesson.room)"
+        return VStack(alignment: .leading, spacing: 1) {
+            Text(subject).font(.caption2.weight(.semibold)).lineLimit(1)
+            Text(details).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
+        }
+    }
+}
+
+private struct CurrentAndNextComplication: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: WatchComplicationStore.currentAndNextKind, provider: WatchScheduleProvider()) {
+            CurrentAndNextView(entry: $0)
+        }
+        .configurationDisplayName("Cours en cours et suivant")
+        .description("Affiche le temps restant et les détails du prochain cours.")
+        .supportedFamilies([.accessoryRectangular])
+    }
+}
+
 private struct NextLessonComplication: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: WatchComplicationStore.nextLessonKind, provider: WatchScheduleProvider()) {
@@ -173,5 +249,6 @@ struct PronoteWatchWidgets: WidgetBundle {
     var body: some Widget {
         NextLessonComplication()
         DayEndComplication()
+        CurrentAndNextComplication()
     }
 }
