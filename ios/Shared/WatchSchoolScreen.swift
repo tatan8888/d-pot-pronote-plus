@@ -312,8 +312,8 @@ struct WatchSchoolScreen: View {
 
     @ViewBuilder private func gradeSelection(_ period: WatchSchoolSnapshot.Period) -> some View {
         HStack(spacing: 6) {
-            settingChoice("Matières", selected: subjectView) { subjectView = true }
-            settingChoice("Récentes", selected: !subjectView) { subjectView = false; subject = nil }
+            gradeFilter("Matières", selected: subjectView) { subjectView = true }
+            gradeFilter("Récentes", selected: !subjectView) { subjectView = false; subject = nil }
         }
         if !subjectView {
             ForEach(period.grades) { gradeRow($0) }
@@ -341,6 +341,21 @@ struct WatchSchoolScreen: View {
                 }.buttonStyle(.plain)
             }
         }
+    }
+
+    private func gradeFilter(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(selected ? .semibold : .regular))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 4)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .foregroundStyle(selected ? accent : .white)
+                .background(selected ? accent.opacity(0.15) : surface, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func gradeRow(_ grade: WatchSchoolSnapshot.Grade) -> some View {
