@@ -123,7 +123,7 @@ struct ENTConnectionView: View {
                 Text(error).font(.footnote).foregroundStyle(.secondary).padding(8)
             }
 
-            ENTWebContainer(browser: browser, portal: portalURL)
+            ENTWebContainer(browser: browser, portal: portalURL, directlySignIn: destination == .home)
                 .id(portalURL)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -166,6 +166,9 @@ struct ENTConnectionView: View {
                 guard !Task.isCancelled else { return }
                 if await browser.open(destination) { return }
             }
+        }
+        .onChange(of: browser.completedSignIn) { _, authenticated in
+            if authenticated && destination == .home { dismiss() }
         }
     }
 
@@ -251,9 +254,10 @@ struct ENTConnectionView: View {
 private struct ENTWebContainer: UIViewRepresentable {
     let browser: ENTBrowserController
     let portal: URL
+    let directlySignIn: Bool
 
     func makeUIView(context: Context) -> UIView {
-        browser.makeContainer(portal: portal)
+        browser.makeContainer(portal: portal, directlySignIn: directlySignIn)
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {}
@@ -265,18 +269,21 @@ private final class ENTBrowserController: NSObject, ObservableObject, WKNavigati
     @Published private(set) var loading = false
     @Published private(set) var canGoBack = false
     @Published private(set) var error: String?
+    @Published private(set) var completedSignIn = false
 
     private weak var container: UIView?
     private var webViews: [WKWebView] = []
     private var activeWebView: WKWebView? { webViews.last }
+    private var loginPortal: URL?
 
-    func makeContainer(portal: URL) -> UIView {
+    func makeContainer(portal: URL, directlySignIn: Bool) -> UIView {
         let container = UIView()
         self.container = container
+        loginPortal = directlySignIn ? portal : nil
         webViews.removeAll()
         let webView = WKWebView(frame: .zero)
         attach(webView, to: container)
-        webView.load(URLRequest(url: portal))
+        webView.load(URLRequest(url: directlySignIn ? ENTService.loginURL(for: portal) : portal))
         return container
     }
 
@@ -373,7 +380,17 @@ private final class ENTBrowserController: NSObject, ObservableObject, WKNavigati
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         updateControls(for: webView)
-        if webView === activeWebView { ENTHomeworkSync.shared.observe(webView) }
+        guard webView === activeWebView else { return }
+        ENTHomeworkSync.shared.observe(webView)
+        guard let portal = loginPortal, let finishedURL = webView.url else { return }
+        Task { @MainActor [weak self, weak webView] in
+            guard let self, let webView, await ENTService.confirmsSession(in: webView, portal: portal),
+                  webView === self.activeWebView, webView.url == finishedURL else { return }
+            let homework = await ENTService.serviceLink(in: webView, destination: .homework)
+            guard webView === self.activeWebView, webView.url == finishedURL else { return }
+            ENTHomeworkSync.shared.associate(portal: portal, homework: homework)
+            self.completedSignIn = true
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

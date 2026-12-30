@@ -20,12 +20,16 @@ extension WatchSchoolSnapshot {
                      source: $0.source, done: $0.done)
         }.sorted { $0.dueDate < $1.dueDate }
         currentPeriod = school.grades?.currentPeriod
-        periods = school.grades?.periods.map { period in
-            Period(id: period.id, name: period.name, average: period.overallAverage,
-                   grades: period.grades.sorted { $0.date > $1.date }.map {
-                       Grade(id: $0.id, subject: $0.subject, title: $0.title, score: $0.displayValue,
-                             classAverage: $0.formattedScore($0.average), date: ClassicDates.parse($0.date))
-                   })
-        } ?? []
+        periods = (school.grades?.periods ?? []).map(Self.mapPeriod)
+    }
+
+    private static func mapPeriod(_ period: PeriodItem) -> Period {
+        let grades = period.grades.sorted { $0.date > $1.date }.map { grade in
+            Grade(id: grade.id, subject: grade.subject, title: grade.title, score: grade.displayValue,
+                  classAverage: grade.formattedScore(grade.average), date: ClassicDates.parse(grade.date))
+        }
+        let subjects = period.averages.map { SubjectAverage(subject: $0.subject, average: $0.student) }
+        return Period(id: period.id, name: period.name, average: period.overallAverage,
+                      grades: grades, subjectAverages: subjects)
     }
 }

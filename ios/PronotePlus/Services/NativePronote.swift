@@ -541,7 +541,9 @@ final class NativePronote {
         }
         for l in lessons {
             let id = "lesson:" + stable([text(l["subject"]), text(l["start"])])
-            lessonDetails[id] = ["subject": text(l["subject"]), "start": text(l["start"])]
+            lessonDetails[id] = ["subject": text(l["subject"]), "start": text(l["start"]),
+                                 "end": text(l["end"]), "room": text(l["room"]), "teacher": text(l["teacher"]),
+                                 "cancelled": text(l["cancelled"]), "status": text(l["status"])]
             snapshot[id] = [text(l["start"]), text(l["room"]), text(l["teacher"]), text(l["cancelled"])].joined(separator: "|")
             descriptions[id] = ("timetable", "Cours modifié · " + text(l["subject"]),
                                 text(l["cancelled"]) == "1" ? "Cours annulé" : text(l["room"]) + " · " + text(l["start"]))
@@ -591,21 +593,38 @@ final class NativePronote {
             }
         }
         if let old {
+            let now = iso(.now)
+            let movedFrom = Self.matchMovedLessons(current: lessonDetails, previous: previousLessons,
+                                                  now: now, horizon: previousHorizon)
+            let replaced = Set(movedFrom.values)
             for (id, value) in snapshot.sorted(by: { $0.key < $1.key }) {
                 if id.hasPrefix("information:") { continue }
-                let newLesson = lessonDetails[id].map { ($0["start"] ?? "") < previousHorizon } ?? false
+                if let lesson = lessonDetails[id] {
+                    guard (lesson["start"] ?? "") > now else { continue }
+                    let earlier = previousLessons[id] ?? movedFrom[id].flatMap { previousLessons[$0] }
+                    let fieldsChanged = old[id].map { $0 != value } ?? false
+                    let newLesson = earlier == nil && (lesson["start"] ?? "") < previousHorizon
+                    guard let change = Self.lessonAlert(lesson, previous: earlier,
+                                                       changed: fieldsChanged, newLesson: newLesson) else { continue }
+                    sequence += 1
+                    alerts.insert(["id": sequence, "category": "timetable", "schedule_alert_kind": change.kind,
+                                   "title": change.title, "body": change.body,
+                                   "created_at": ISO8601DateFormatter().string(from: .now), "is_read": false], at: 0)
+                    continue
+                }
                 let changed = old[id].map { $0 != value } ??
-                    (id.hasPrefix("grade:") || id.hasPrefix("homework:") || newLesson)
+                    (id.hasPrefix("grade:") || id.hasPrefix("homework:"))
                 guard changed, let detail = descriptions[id] else { continue }
                 sequence += 1
                 alerts.insert(["id": sequence, "category": detail.0, "title": detail.1, "body": detail.2,
                                "created_at": ISO8601DateFormatter().string(from: .now), "is_read": false], at: 0)
             }
-            for (id, lesson) in previousLessons where lessonDetails[id] == nil {
+            for (id, lesson) in previousLessons where lessonDetails[id] == nil && !replaced.contains(id) {
                 let start = lesson["start"] ?? ""
                 guard start > iso(.now), start < previousHorizon else { continue }
                 sequence += 1
-                alerts.insert(["id": sequence, "category": "timetable", "title": "Cours retiré · " + (lesson["subject"] ?? "Cours"),
+                alerts.insert(["id": sequence, "category": "timetable", "schedule_alert_kind": "cancellations",
+                               "title": "Cours retiré · " + (lesson["subject"] ?? "Cours"),
                                "body": start, "created_at": ISO8601DateFormatter().string(from: .now), "is_read": false], at: 0)
             }
         }
@@ -614,6 +633,57 @@ final class NativePronote {
         defaults.set(sequence, forKey: "native.alertSequence")
         defaults.set(lessonDetails, forKey: "native.lessonDetails")
         defaults.set(iso(Calendar.current.date(byAdding: .day, value: 6, to: .now)), forKey: "native.horizon")
+    }
+
+    private static func matchMovedLessons(current: [String: [String: String]], previous: [String: [String: String]],
+                                          now: String, horizon: String) -> [String: String] {
+        func key(_ lesson: [String: String]) -> String {
+            [lesson["subject"] ?? "", String((lesson["start"] ?? "").prefix(10))].joined(separator: "|")
+        }
+        let gone = previous.filter {
+            let start = $0.value["start"] ?? ""
+            return current[$0.key] == nil && start > now && start < horizon
+        }
+        let added = current.filter { previous[$0.key] == nil && ($0.value["start"] ?? "") > now }
+        let byKey = Dictionary(grouping: gone, by: { key($0.value) })
+        let addedByKey = Dictionary(grouping: added, by: { key($0.value) })
+        var matches: [String: String] = [:]
+        for (daySubject, rows) in addedByKey where rows.count == 1 {
+            if let oldRows = byKey[daySubject], oldRows.count == 1 {
+                matches[rows[0].key] = oldRows[0].key
+            }
+        }
+        return matches
+    }
+
+    private static func lessonAlert(_ lesson: [String: String], previous: [String: String]?,
+                                    changed: Bool, newLesson: Bool) -> (kind: String, title: String, body: String)? {
+        let subject = lesson["subject"] ?? "Cours"
+        let start = lesson["start"] ?? ""
+        let room = lesson["room"] ?? ""
+        let status = lesson["status"] ?? ""
+        let normalized = status.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let statusChanged = previous?["status"].map { $0 != status } ?? newLesson
+        let timeInfo = [start, room.isEmpty ? "" : "Salle " + room].filter { !$0.isEmpty }.joined(separator: " · ")
+        if normalized.contains("absent") || normalized.contains("absence") {
+            if statusChanged || changed { return ("absences", "Absence signalée · " + subject, status + " · " + timeInfo) }
+        }
+        if lesson["cancelled"] == "1", newLesson || (previous?["cancelled"] ?? "") != "1" && changed {
+            return ("cancellations", "Cours annulé · " + subject, timeInfo)
+        }
+        if let previous, let oldStart = previous["start"], oldStart != start {
+            return ("times", "Horaire modifié · " + subject, oldStart + " → " + timeInfo)
+        }
+        if let previous, let oldEnd = previous["end"], let end = lesson["end"], end != oldEnd {
+            return ("times", "Fin de cours modifiée · " + subject, oldEnd + " → " + end)
+        }
+        if let oldRoom = previous?["room"], !room.isEmpty, room != oldRoom {
+            let body = oldRoom.isEmpty ? timeInfo : "Salle " + oldRoom + " → " + room + " · " + start
+            return ("rooms", "Salle modifiée · " + subject, body)
+        }
+        if newLesson { return ("times", "Cours ajouté · " + subject, timeInfo) }
+        if changed || statusChanged { return ("other", "Cours modifié · " + subject, timeInfo) }
+        return nil
     }
 
     func response(_ path: String) async throws -> Data {

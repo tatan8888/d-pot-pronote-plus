@@ -18,22 +18,43 @@ struct ENTSyncedHomework: Decodable {
 final class ENTHomeworkSync: NSObject, ObservableObject, WKNavigationDelegate {
     static let shared = ENTHomeworkSync()
     private let urlKey = "ent.homework.page"
+    private let portalKey = "ent.homework.portal"
     @Published private(set) var status = "Connecte ton ENT pour synchroniser les devoirs."
     @Published private(set) var hasPage = false
     private var browser: WKWebView?
     private var timeout: Task<Void, Never>?
     private var inspection: Task<Void, Never>?
+    private var backgroundInspection: Task<Void, Never>?
     private var visited: Set<String> = []
+    private var successfulRefresh = false
     private var pageURL: URL? {
         guard let value = UserDefaults.standard.string(forKey: urlKey),
               let url = URL(string: value), Self.allowed(url) else { return nil }
         return url
     }
 
+    private var associatedPortal: URL? {
+        guard let value = UserDefaults.standard.string(forKey: portalKey) else { return nil }
+        return ENTService.portalURL(from: value)
+    }
+
     private override init() {
         super.init()
-        hasPage = pageURL != nil
+        hasPage = pageURL != nil || associatedPortal != nil
         if hasPage { status = "Session ENT enregistrée sur cet iPhone." }
+    }
+
+    func associate(portal: URL, homework: URL?) {
+        guard ENTService.isPortal(portal) else { return }
+        if let previous = associatedPortal ?? pageURL, previous.host != portal.host {
+            forget()
+        }
+        UserDefaults.standard.set(portal.absoluteString, forKey: portalKey)
+        if let homework, Self.safePage(homework) {
+            UserDefaults.standard.set(homework.absoluteString, forKey: urlKey)
+        }
+        hasPage = true
+        refresh()
     }
 
     private static func allowed(_ url: URL) -> Bool {
@@ -76,25 +97,45 @@ final class ENTHomeworkSync: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func refresh() {
-        guard browser == nil, let url = pageURL else { return }
+        guard browser == nil, let url = pageURL ?? associatedPortal else { return }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         view.navigationDelegate = self
         browser = view
+        successfulRefresh = false
         visited = [url.absoluteString]
         status = "Synchronisation des devoirs ENT…"
         view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30))
         timeout = Task { @MainActor [weak self, weak view] in
-            try? await Task.sleep(nanoseconds: 45_000_000_000)
+            try? await Task.sleep(nanoseconds: 24_000_000_000)
             guard !Task.isCancelled, let self, self.browser === view else { return }
             self.finish("Synchronisation indisponible. Ouvre l’ENT pour vérifier la session.")
         }
     }
 
+    @discardableResult
+    func refreshInBackground() async -> Bool {
+        guard !Task.isCancelled, pageURL != nil || associatedPortal != nil else { return false }
+        let ownsRefresh = browser == nil
+        refresh()
+        let active = browser
+        while let active, active === browser {
+            do { try await Task.sleep(for: .milliseconds(200)) }
+            catch {
+                if ownsRefresh && active === browser {
+                    finish("Synchronisation ENT reportée.")
+                }
+                return false
+            }
+        }
+        return successfulRefresh && !Task.isCancelled
+    }
+
     func forget() {
         inspection?.cancel()
         UserDefaults.standard.removeObject(forKey: urlKey)
+        UserDefaults.standard.removeObject(forKey: portalKey)
         hasPage = false
         finish("Connexion ENT dissociée.")
         HomeworkLibrary().removeSyncedENT()
@@ -104,6 +145,8 @@ final class ENTHomeworkSync: NSObject, ObservableObject, WKNavigationDelegate {
     private func finish(_ message: String) {
         timeout?.cancel()
         timeout = nil
+        backgroundInspection?.cancel()
+        backgroundInspection = nil
         let previous = browser
         browser = nil
         previous?.navigationDelegate = nil
@@ -123,7 +166,10 @@ final class ENTHomeworkSync: NSObject, ObservableObject, WKNavigationDelegate {
         hasPage = true
         HomeworkLibrary().mergeENT(valid)
         NotificationCenter.default.post(name: .entHomeworkUpdated, object: nil)
-        if browser != nil { finish("Devoirs ENT synchronisés.") }
+        if browser != nil {
+            successfulRefresh = true
+            finish("Devoirs ENT synchronisés.")
+        }
         else { status = "Devoirs ENT synchronisés." }
         return true
     }
@@ -149,14 +195,15 @@ final class ENTHomeworkSync: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        Task { @MainActor [weak self, weak webView] in
-            guard let self, let webView else { return }
+        backgroundInspection?.cancel()
+        backgroundInspection = Task { @MainActor [weak self, weak webView] in
+            guard let self, let webView, let finishedURL = webView.url else { return }
             for delay in [1, 3, 7] {
                 try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
-                guard self.browser === webView, let url = webView.url else { return }
+                guard !Task.isCancelled, self.browser === webView, webView.url == finishedURL else { return }
                 let result = await self.inspect(webView)
-                guard self.browser === webView else { return }
-                if self.accept(result, at: url) { return }
+                guard !Task.isCancelled, self.browser === webView, webView.url == finishedURL else { return }
+                if self.accept(result, at: finishedURL) { return }
                 if let link = result?["link"] as? String, let target = URL(string: link),
                    Self.safePage(target), self.visited.count < 4,
                    !self.visited.contains(target.absoluteString) {
@@ -165,17 +212,25 @@ final class ENTHomeworkSync: NSObject, ObservableObject, WKNavigationDelegate {
                     return
                 }
             }
-            if self.browser === webView {
+            if !Task.isCancelled, self.browser === webView, webView.url == finishedURL {
                 self.finish("Cahier non reconnu ou session expirée. Ouvre l’ENT pour vérifier.")
             }
         }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if webView === browser { finish("Connexion ENT indisponible.") }
+        handleNavigationError(webView, error)
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if webView === browser { finish("Connexion ENT indisponible.") }
+        handleNavigationError(webView, error)
+    }
+
+    private func handleNavigationError(_ webView: WKWebView, _ error: Error) {
+        let failure = error as NSError
+        guard webView === browser, !(failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled) else {
+            return
+        }
+        finish("Connexion ENT indisponible.")
     }
 }
 

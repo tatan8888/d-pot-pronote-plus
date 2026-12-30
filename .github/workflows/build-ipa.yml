@@ -7,6 +7,10 @@ on:
         description: Include production APNs entitlement for an authorized signing profile
         type: boolean
         default: false
+      watch_complications:
+        description: Include watch complications and their shared App Group in the WatchBridge IPA
+        type: boolean
+        default: true
   push:
     branches: [main]
     paths:
@@ -83,7 +87,46 @@ jobs:
             -configuration Release -destination 'generic/platform=watchOS' \
             -derivedDataPath "$RUNNER_TEMP/watch-derived" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Verify watch complication schedule
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/complication-check"
+          cat > "$RUNNER_TEMP/complication-check/main.swift" <<'SWIFT'
+          import Foundation
+
+          let calendar = Calendar(identifier: .gregorian)
+          let today = calendar.startOfDay(for: .now)
+          let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
+          let classStart = today.addingTimeInterval(9 * 3600)
+          let classEnd = today.addingTimeInterval(10 * 3600)
+          func lesson(_ subject: String, start: Date, end: Date, cancelled: Bool = false) -> WatchSchoolSnapshot.Lesson {
+              .init(id: subject, subject: subject, teacher: "", room: "203",
+                    start: start, end: end, cancelled: cancelled, status: "")
+          }
+          let lessons = [
+              lesson("Mathématiques", start: classStart, end: classEnd),
+              lesson("#REPAS#", start: classEnd, end: classEnd.addingTimeInterval(3600)),
+              lesson("Anglais", start: classEnd, end: classEnd.addingTimeInterval(3600), cancelled: true)
+          ]
+          let snapshot = WatchSchoolSnapshot(account: "test", updatedAt: today,
+              days: [.init(date: today, lessons: lessons), .init(date: tomorrow, lessons: [])],
+              homework: [], periods: [], currentPeriod: nil, options: .init())
+          let schedule = WatchComplicationSchedule(snapshot: snapshot)
+          precondition(schedule.nextLesson(after: today)?.room == "203")
+          precondition(schedule.nextLesson(after: classStart) == nil)
+          precondition(schedule.dayEnd(at: today, calendar: calendar) == .countingDown(classEnd))
+          precondition(schedule.dayEnd(at: classEnd, calendar: calendar) == .finished)
+          precondition(schedule.dayEnd(at: tomorrow, calendar: calendar) == .noClass)
+          precondition(schedule.dayEnd(at: today.addingTimeInterval(-3600), calendar: calendar) == .unavailable)
+          let transitions = schedule.transitionDates(after: today, calendar: calendar)
+          precondition(transitions.prefix(4).elementsEqual([today, classStart, classEnd, tomorrow]))
+          SWIFT
+          xcrun swiftc ios/Shared/WatchSchoolSnapshot.swift ios/Shared/WatchComplicationStore.swift \
+            "$RUNNER_TEMP/complication-check/main.swift" -o "$RUNNER_TEMP/complication-check/run"
+          "$RUNNER_TEMP/complication-check/run"
       - name: Package iPhone and Watch for WatchBridge
+        env:
+          WATCH_COMPLICATIONS: ${{ github.event_name != 'workflow_dispatch' || inputs.watch_complications }}
         run: |
           set -eu
           cd "$RUNNER_TEMP/package"
@@ -93,15 +136,42 @@ jobs:
           cp -R "$RUNNER_TEMP/watch-derived/Build/Products/Release-watchos/PronoteWatch.app" "$WATCH"
           test -x "$WATCH/PronoteWatch"
           test "$(/usr/libexec/PlistBuddy -c 'Print WKCompanionAppBundleIdentifier' "$WATCH/Info.plist")" = com.pronoteplus.app
-          codesign --force --sign - "$WATCH"
+          EXTENSION="$WATCH/PlugIns/PronoteWatchWidgets.appex"
+          test -x "$EXTENSION/PronoteWatchWidgets"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$EXTENSION/Info.plist")" = com.pronoteplus.app.watchkitapp.widgets
+          if [ "$WATCH_COMPLICATIONS" = "true" ]; then
+            GROUP_ENTITLEMENTS="$GITHUB_WORKSPACE/ios/WatchWidgets/WatchGroup.entitlements"
+            codesign --force --sign - --entitlements "$GROUP_ENTITLEMENTS" "$EXTENSION"
+            codesign --force --sign - --entitlements "$GROUP_ENTITLEMENTS" "$WATCH"
+          else
+            rm -r "$EXTENSION"
+            rmdir "$WATCH/PlugIns"
+            codesign --force --sign - "$WATCH"
+          fi
           codesign --force --sign - --entitlements "$RUNNER_TEMP/app.entitlements" "$APP"
           codesign --verify --deep "$APP"
           zip -qr PronotePlus-WatchBridge.ipa Payload
           unzip -tq PronotePlus-WatchBridge.ipa
+          if [ "$WATCH_COMPLICATIONS" = "true" ]; then
+            rm -r "$EXTENSION"
+            rmdir "$WATCH/PlugIns"
+            codesign --force --sign - "$WATCH"
+            codesign --force --sign - --entitlements "$RUNNER_TEMP/app.entitlements" "$APP"
+            codesign --verify --deep "$APP"
+            zip -qr PronotePlus-WatchBridge-SansComplications.ipa Payload
+            unzip -tq PronotePlus-WatchBridge-SansComplications.ipa
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: PronotePlus-WatchBridge
           path: ${{ runner.temp }}/package/PronotePlus-WatchBridge.ipa
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.watch_complications }}
+        with:
+          name: PronotePlus-WatchBridge-SansComplications
+          path: ${{ runner.temp }}/package/PronotePlus-WatchBridge-SansComplications.ipa
           if-no-files-found: error
           retention-days: 30
       - name: Capture Watch simulator previews
@@ -119,7 +189,7 @@ jobs:
           xcrun simctl bootstatus "$DEVICE" -b
           xcrun simctl install "$DEVICE" "$RUNNER_TEMP/watch-preview-derived/Build/Products/Debug-watchsimulator/PronoteWatch.app"
           mkdir -p "$RUNNER_TEMP/watch-previews"
-          for PAGE in Pronote+ Cours Devoirs Notes; do
+          for PAGE in Pronote+ Cours Devoirs Notes Réglages Persona3 Persona4 Persona5; do
             SIMCTL_CHILD_PRONOTE_WATCH_DEMO="$PAGE" xcrun simctl launch --terminate-running-process "$DEVICE" com.pronoteplus.app.watchkitapp
             sleep 2
             xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/watch-previews/$PAGE.png"

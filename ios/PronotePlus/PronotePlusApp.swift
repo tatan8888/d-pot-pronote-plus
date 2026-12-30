@@ -20,9 +20,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             Task { @MainActor in
                 RefreshCoordinator.schedule()
                 let work = Task { @MainActor in
+                    async let entSuccess = ENTHomeworkSync.shared.refreshInBackground()
                     let success = await RefreshCoordinator.check()
                     await RefreshCoordinator.refreshHomework()
-                    return success
+                    let refreshedENT = await entSuccess
+                    return success || refreshedENT
                 }
                 refresh.expirationHandler = { work.cancel() }
                 let success = await work.value
@@ -90,6 +92,11 @@ enum RefreshCoordinator {
             }
             let last = defaults.integer(forKey: key)
             for item in response.notifications.filter({ $0.id > last }).sorted(by: { $0.id < $1.id }) {
+                if item.category == "timetable", let kind = item.scheduleAlertKind,
+                   defaults.object(forKey: "watch.alerts." + kind) as? Bool == false {
+                    defaults.set(item.id, forKey: key)
+                    continue
+                }
                 let content = UNMutableNotificationContent()
                 content.title = item.title
                 content.body = item.body

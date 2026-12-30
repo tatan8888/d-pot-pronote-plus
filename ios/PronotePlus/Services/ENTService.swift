@@ -51,6 +51,43 @@ enum ENTService {
         return host.hasSuffix(".mon-ent-occitanie.fr") && host != "cas.mon-ent-occitanie.fr"
     }
 
+    static func loginURL(for portal: URL) -> URL {
+        guard portal.host == "borde-basse.mon-ent-occitanie.fr",
+              let service = URL(string: "/sg.do?PROC=IDENTIFICATION_FRONT", relativeTo: portal)?.absoluteURL else {
+            return portal
+        }
+        var cas = URLComponents()
+        cas.scheme = "https"
+        cas.host = "cas.mon-ent-occitanie.fr"
+        cas.path = "/login"
+        cas.queryItems = [
+            URLQueryItem(name: "service", value: service.absoluteString),
+            URLQueryItem(name: "selection", value: "TOULO-EDU_parent_eleve"),
+        ]
+        return cas.url ?? portal
+    }
+
+    @MainActor
+    static func confirmsSession(in webView: WKWebView, portal: URL) async -> Bool {
+        guard let current = webView.url, isPortal(current), current.host == portal.host else { return false }
+        let script = #"""
+        const label = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+          .trim().toLowerCase().replace(/\s+/g, ' ');
+        const controls = Array.from(document.querySelectorAll('a[href],button,[role="button"]'));
+        const visible = control => control.getClientRects().length > 0;
+        const labels = control => [control.getAttribute('aria-label'), control.title, control.textContent].map(label);
+        const signOut = controls.some(control =>
+          /[?&](?:proc=deconnexion_front|proc=logout)(?:&|$)/i.test(control.getAttribute('href') || '') ||
+          (visible(control) && labels(control).some(text => /^(se deconnecter|deconnexion)$/.test(text)))
+        );
+        if (signOut) return true;
+        const nav = controls.filter(control => visible(control) && control.closest('nav,[role="navigation"]'));
+        return nav.some(control => labels(control).includes('messagerie')) &&
+          nav.some(control => labels(control).includes('cahier de textes'));
+        """#
+        return await evaluate(script, arguments: [:], in: webView) as? Bool == true
+    }
+
     @MainActor
     private static func evaluate(_ script: String, arguments: [String: Any], in webView: WKWebView) async -> Any? {
         await withCheckedContinuation { continuation in
@@ -72,8 +109,9 @@ enum ENTService {
         let script = #"""
         const links = Array.from(document.querySelectorAll('a[href]'));
         const normalized = value => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
-        const matching = links.find(link => [link.textContent, link.getAttribute('aria-label'), link.title]
-            .some(text => normalized(text) === label));
+        const matching = links.find(link =>
+            !/^(?:#(?!\/)|javascript:|$)/i.test(link.getAttribute('href') || '') &&
+            [link.textContent, link.getAttribute('aria-label'), link.title].some(text => normalized(text) === label));
         return matching ? matching.href : null;
         """#
         guard let result = await evaluate(script, arguments: ["label": label], in: webView),

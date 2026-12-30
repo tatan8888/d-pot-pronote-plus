@@ -5,6 +5,7 @@ import WatchConnectivity
 struct PronoteWatchApp: App {
     @StateObject private var store = WatchSchoolStore()
     @Environment(\.scenePhase) private var phase
+    @AppStorage("watch.appearance.override") private var localAppearance = Data()
 
     var body: some Scene {
         WindowGroup {
@@ -18,7 +19,11 @@ struct PronoteWatchApp: App {
     @ViewBuilder private var screen: some View {
         #if targetEnvironment(simulator)
         if let page = ProcessInfo.processInfo.environment["PRONOTE_WATCH_DEMO"] {
-            WatchSchoolScreen(data: .demo(), options: .init(), phoneReachable: false, demoPage: page)
+            let themes: [String: WatchSchoolSnapshot.Theme] = ["Persona3": .persona3, "Persona4": .persona4, "Persona5": .persona5]
+            let theme = themes[page]
+            WatchSchoolScreen(data: .demo(), options: .init(), phoneReachable: false,
+                              demoPage: theme == nil ? page : nil,
+                              appearanceOverride: theme.map { .init(theme: $0, background: .pattern) })
         } else {
             liveScreen
         }
@@ -30,7 +35,11 @@ struct PronoteWatchApp: App {
     private var liveScreen: some View {
         WatchSchoolScreen(data: store.displayed, options: store.displayed?.options ?? .init(),
                           phoneReachable: store.reachable, onRefresh: store.requestRefresh,
-                          onHomework: store.toggle)
+                          onHomework: store.toggle,
+                          appearanceOverride: try? JSONDecoder().decode(WatchSchoolSnapshot.Appearance.self, from: localAppearance),
+                          onAppearance: { value in
+                              localAppearance = value.flatMap { try? JSONEncoder().encode($0) } ?? Data()
+                          })
     }
 }
 
@@ -49,6 +58,7 @@ final class WatchSchoolStore: NSObject, ObservableObject, WCSessionDelegate {
         super.init()
         if let data = try? Data(contentsOf: file),
            let cached = try? JSONDecoder().decode(Saved.self, from: data) { saved = cached }
+        WatchComplicationStore.save(saved.snapshot)
         if WCSession.isSupported() {
             WCSession.default.delegate = self
             WCSession.default.activate()
@@ -115,6 +125,7 @@ final class WatchSchoolStore: NSObject, ObservableObject, WCSessionDelegate {
         pending = pending.filter { homeworkIDs.contains($0.key) }
         saved = .init(snapshot: value, pending: pending)
         persist()
+        WatchComplicationStore.save(value)
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {

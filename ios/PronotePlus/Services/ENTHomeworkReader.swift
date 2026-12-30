@@ -26,6 +26,11 @@ enum ENTHomeworkReader {
       headings.some(h => /^(travail a faire|mes devoirs|devoirs a faire|devoirs a rendre)$/.test(h));
     const months = {janvier:1,fevrier:2,mars:3,avril:4,mai:5,juin:6,juillet:7,aout:8,
       septembre:9,octobre:10,novembre:11,decembre:12};
+    const weekday = '(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)';
+    const dueHeading = new RegExp(
+      '^Pour\\s+((?:' + weekday + '\\s+)?(?:\\d{1,2}\\s+\\p{L}+(?:\\s+20\\d{2})?|\\d{1,2}[/.]\\d{1,2}(?:[/.]20\\d{2})?))',
+      'iu'
+    );
     function parseDate(value, allowShort) {
       const s = normalize(value);
       let y, m, d, x;
@@ -54,14 +59,15 @@ enum ENTHomeworkReader {
         const lines = String(root.body?.innerText || root.body?.textContent || '')
           .split(/\n+/).map(clean).filter(Boolean);
         for (let i = 0; i < lines.length; i++) {
-          const match = lines[i].match(/^Pour\s+((?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+\d{1,2}\s+\p{L}+\s+20\d{2})/iu);
+          const match = lines[i].match(dueHeading);
           if (!match) continue;
-          const date = parseDate(match[1], false);
+          const date = parseDate(match[1], true);
           if (!date) continue;
           const content = [];
           for (let j = i + 1; j < lines.length; j++) {
-            if (/^Pour\s+(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b/i.test(lines[j]) ||
-                /^(travaux a venir|seances du jour|plus de details|travail a faire|fait|a faire)$/.test(normalize(lines[j]))) break;
+            if (dueHeading.test(lines[j]) ||
+                /^(travaux a venir|seances du jour|plus de details|travail a faire|mentions legales|accessibilite|politique de confidentialite)$/.test(normalize(lines[j]))) break;
+            if (/^(fait|a faire|marquer comme fait)$/.test(normalize(lines[j]))) continue;
             if (/^[—–-]$/.test(lines[j])) continue;
             content.push(lines[j]);
           }
@@ -80,7 +86,8 @@ enum ENTHomeworkReader {
       )).slice(0, 1500));
       for (const el of candidates) {
         if (el.closest('nav,header,footer,aside,[role="navigation"]')) continue;
-        const text = clean(el.innerText || el.textContent);
+        const text = String(el.tagName === 'DETAILS' ? el.textContent : (el.innerText || el.textContent))
+          .split(/\n+/).map(clean).filter(Boolean).join('\n');
         if (text.length < 5 || text.length > 5000) continue;
         const explicit = el.getAttribute('data-due-date') || el.getAttribute('data-deadline');
         const time = el.querySelector('time[datetime]');
@@ -99,8 +106,10 @@ enum ENTHomeworkReader {
         }
       }
     }
-    const main = document.querySelector('main,[role="main"]') || document.body;
-    const empty = homeworkPage && /aucun (?:travail|devoir)|pas de (?:travail a faire|devoir)/.test(normalize(main?.innerText || main?.textContent));
+    const empty = homeworkPage && roots.some(root => {
+      const main = root.querySelector('main,[role="main"]') || root.body;
+      return /aucun (?:travail|devoir)|pas de (?:travail a faire|devoir)/.test(normalize(main?.innerText || main?.textContent));
+    });
     return {page:homeworkPage, empty, items:items.slice(0, 200), link:link ? link.href : null};
     """#
 }

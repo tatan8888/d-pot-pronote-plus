@@ -1,0 +1,92 @@
+import Foundation
+
+#if os(watchOS)
+import WidgetKit
+
+enum WatchComplicationStore {
+    static let nextLessonKind = "PronotePlusNextLesson"
+    static let dayEndKind = "PronotePlusDayEnd"
+    private static let group = "group.com.pronoteplus.app.watchkitapp"
+    private static let cacheName = "watch-complications.json"
+
+    private static var cacheURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
+            .appendingPathComponent(cacheName)
+    }
+
+    static func save(_ snapshot: WatchSchoolSnapshot?) {
+        guard let cacheURL else { return }
+        let value = snapshot.flatMap { $0.options.schedule && $0.account != nil ? WatchComplicationSchedule(snapshot: $0) : nil }
+        guard value != read() else { return }
+        do {
+            if let value {
+                try JSONEncoder().encode(value).write(to: cacheURL, options: .atomic)
+            } else {
+                try FileManager.default.removeItem(at: cacheURL)
+            }
+        } catch { return }
+        WidgetCenter.shared.reloadTimelines(ofKind: nextLessonKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: dayEndKind)
+    }
+
+    static func read() -> WatchComplicationSchedule? {
+        guard let cacheURL, let data = try? Data(contentsOf: cacheURL) else { return nil }
+        return try? JSONDecoder().decode(WatchComplicationSchedule.self, from: data)
+    }
+}
+#endif
+
+struct WatchComplicationSchedule: Codable, Equatable {
+    struct Lesson: Codable, Equatable {
+        let subject: String
+        let room: String
+        let start: Date
+        let end: Date
+    }
+
+    struct Day: Codable, Equatable {
+        let date: Date
+        let lessons: [Lesson]
+    }
+
+    enum DayEnd: Equatable {
+        case unavailable
+        case noClass
+        case countingDown(Date)
+        case finished
+    }
+
+    let days: [Day]
+
+    init(snapshot: WatchSchoolSnapshot) {
+        days = snapshot.days.sorted { $0.date < $1.date }.map { day in
+            let lessons = day.lessons.filter { $0.isClass && $0.start < $0.end }
+                .sorted { $0.start < $1.start }
+                .map { Lesson(subject: $0.subject, room: $0.room, start: $0.start, end: $0.end) }
+            return Day(date: day.date, lessons: lessons)
+        }
+    }
+
+    func nextLesson(after date: Date) -> Lesson? {
+        days.lazy.flatMap(\.lessons).first { $0.start > date }
+    }
+
+    func dayEnd(at date: Date, calendar: Calendar = .current) -> DayEnd {
+        guard let today = days.first(where: { calendar.isDate($0.date, inSameDayAs: date) }) else {
+            return .unavailable
+        }
+        guard let end = today.lessons.map(\.end).max() else { return .noClass }
+        return end > date ? .countingDown(end) : .finished
+    }
+
+    func transitionDates(after date: Date, calendar: Calendar = .current) -> [Date] {
+        let today = calendar.startOfDay(for: date)
+        let midnights = (1...7).compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
+        let tomorrow = midnights.first ?? date
+        let horizon = midnights.last ?? tomorrow
+        let starts = days.flatMap(\.lessons).map(\.start)
+        let dayEnds = days.compactMap { $0.lessons.map(\.end).max() }
+        let changes = (starts + dayEnds + midnights).filter { $0 > date && $0 <= horizon }
+        return [date] + Set(changes).sorted()
+    }
+}

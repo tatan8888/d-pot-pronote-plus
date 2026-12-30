@@ -13,6 +13,31 @@ struct WatchSchoolSnapshot: Codable {
         var schedule = true
         var homework = true
         var grades = true
+        var appearance: Appearance? = nil
+    }
+
+    struct Appearance: Codable, Equatable {
+        var theme: Theme = .classic
+        var background: Background = .gradient
+        var animations = true
+    }
+
+    enum Theme: String, Codable, CaseIterable, Identifiable {
+        case classic = "Pronote+"
+        case aero = "Frutiger Aero"
+        case persona3 = "Persona 3"
+        case persona4 = "Persona 4"
+        case persona5 = "Persona 5"
+
+        var id: String { rawValue }
+    }
+
+    enum Background: String, Codable, CaseIterable, Identifiable {
+        case solid = "Uni"
+        case gradient = "Dégradé"
+        case pattern = "Motifs"
+
+        var id: String { rawValue }
     }
 
     struct Day: Codable, Identifiable {
@@ -51,6 +76,13 @@ struct WatchSchoolSnapshot: Codable {
         let name: String
         let average: String
         let grades: [Grade]
+        var subjectAverages: [SubjectAverage]? = nil
+    }
+
+    struct SubjectAverage: Codable, Identifiable {
+        var id: String { subject }
+        let subject: String
+        let average: String
     }
 
     struct Grade: Codable, Identifiable {

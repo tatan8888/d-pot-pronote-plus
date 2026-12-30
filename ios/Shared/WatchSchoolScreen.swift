@@ -7,23 +7,30 @@ struct WatchSchoolScreen: View {
     var onRefresh: () -> Void = {}
     var onHomework: (WatchSchoolSnapshot.Homework) -> Void = { _ in }
     var demoPage: String? = nil
+    var appearanceOverride: WatchSchoolSnapshot.Appearance? = nil
+    var onAppearance: (WatchSchoolSnapshot.Appearance?) -> Void = { _ in }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var page: Page = .home
     @State private var dayIndex: Int?
     @State private var periodID: String?
     @State private var taskID: String?
     @State private var gradeID: String?
+    @State private var subject: String?
+    @State private var subjectView = true
 
     private enum Page: String {
-        case home = "Pronote+", courses = "Cours", homework = "Devoirs", grades = "Notes"
+        case home = "Pronote+", courses = "Cours", homework = "Devoirs", grades = "Notes", settings = "Réglages"
     }
 
-    private let accent = Color(red: 0.39, green: 0.92, blue: 0.77)
-    private let surface = Color(red: 0.10, green: 0.15, blue: 0.17)
+    private var appearance: WatchSchoolSnapshot.Appearance { appearanceOverride ?? options.appearance ?? .init() }
+    private var accent: Color { palette.accent }
+    private var surface: Color { palette.surface }
+    private var palette: WatchSchoolPalette { .init(theme: appearance.theme) }
     private var locale: Locale { Locale(identifier: "fr_FR") }
     private var days: [WatchSchoolSnapshot.Day] { data?.days ?? [] }
     private var homework: [WatchSchoolSnapshot.Homework] { data?.homework ?? [] }
     private var periods: [WatchSchoolSnapshot.Period] {
-        (data?.periods ?? []).filter { !$0.grades.isEmpty || !$0.average.isEmpty }
+        (data?.periods ?? []).filter { !$0.grades.isEmpty || !$0.average.isEmpty || !($0.subjectAverages ?? []).isEmpty }
     }
     private var selectedPeriod: WatchSchoolSnapshot.Period? {
         periods.first { $0.id == periodID }
@@ -39,23 +46,30 @@ struct WatchSchoolScreen: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 9) {
-                header
-                switch visiblePage {
-                case .home: home
-                case .courses: courses
-                case .homework: tasks
-                case .grades: grades
+        VStack(spacing: 0) {
+            header.padding(.horizontal, 12).padding(.bottom, 4)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    switch visiblePage {
+                    case .home: home
+                    case .courses: courses
+                    case .homework: tasks
+                    case .grades: grades
+                    case .settings: settings
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
             }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
+            .scrollBounceBehavior(.basedOnSize)
+            .id(visiblePage)
+            .transition(.opacity)
         }
-        .id(visiblePage)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .foregroundStyle(.white)
         .tint(accent)
-        .background(Color(red: 0.035, green: 0.065, blue: 0.075).ignoresSafeArea())
+        .background(WatchSchoolBackground(palette: palette, style: appearance.background).ignoresSafeArea())
         .preferredColorScheme(.dark)
         .onAppear {
             if let demoPage, let initial = Page(rawValue: demoPage) { page = initial }
@@ -63,10 +77,10 @@ struct WatchSchoolScreen: View {
     }
 
     private var header: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             if visiblePage != .home {
-                Button { page = .home } label: {
-                    Image(systemName: "chevron.left").frame(minWidth: 28, minHeight: 34)
+                Button { navigate(.home) } label: {
+                    Image(systemName: "chevron.left").frame(minWidth: 28, minHeight: 32)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(accent)
@@ -74,6 +88,14 @@ struct WatchSchoolScreen: View {
             }
             Text(visiblePage.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
+            if visiblePage == .home {
+                Button { navigate(.settings) } label: {
+                    Image(systemName: "gearshape").frame(width: 34, height: 32)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(accent)
+                .accessibilityLabel("Réglages")
+            }
         }
     }
 
@@ -83,10 +105,13 @@ struct WatchSchoolScreen: View {
                 TimelineView(.everyMinute) { context in
                     nextLesson(at: context.date)
                 }
-                nav(.courses, icon: "calendar", tint: accent)
             }
-            if options.homework { nav(.homework, icon: "checklist", tint: .orange) }
-            if options.grades { nav(.grades, icon: "chart.bar.xaxis", tint: .cyan) }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                if options.schedule { nav(.courses, icon: "calendar", tint: accent) }
+                if options.homework { nav(.homework, icon: "checklist", tint: .orange) }
+                if options.grades { nav(.grades, icon: "chart.bar.xaxis", tint: .cyan) }
+                nav(.settings, icon: "gearshape", tint: .secondary)
+            }
             if data?.account == nil {
                 Text("Ouvre Pronote+ sur l’iPhone pour recevoir tes données.").font(.footnote)
                     .foregroundStyle(.secondary)
@@ -111,8 +136,10 @@ struct WatchSchoolScreen: View {
                 .font(.caption2.weight(.semibold)).foregroundStyle(accent)
             if let next {
                 Text(next.subject).font(.headline)
-                Text(dayLabel(next.start) + " · " + time(next.start)).font(.caption)
-                lessonDetails(next)
+                Text(dayLabel(next.start) + " · " + time(next.start)).font(.caption2)
+                let info = [next.room.isEmpty ? "" : "Salle " + next.room, next.teacher]
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                if !info.isEmpty { Text(info).font(.caption2).foregroundStyle(.secondary) }
             } else {
                 Text("Aucun cours à venir dans la copie.").font(.caption).foregroundStyle(.secondary)
             }
@@ -120,19 +147,68 @@ struct WatchSchoolScreen: View {
     }
 
     private func nav(_ destination: Page, icon: String, tint: Color) -> some View {
-        Button {
+        Button { navigate(destination) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.caption2).foregroundStyle(tint)
+                Text(destination.rawValue).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+            }.frame(maxWidth: .infinity, minHeight: 42)
+                .background(surface, in: RoundedRectangle(cornerRadius: 12))
+        }.buttonStyle(.plain)
+    }
+
+    private func navigate(_ destination: Page) {
+        withAnimation(appearance.animations && !reduceMotion ? .easeOut(duration: 0.19) : nil) {
             taskID = nil
             gradeID = nil
+            subject = nil
             page = destination
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: icon).foregroundStyle(tint).frame(width: 20)
-                Text(destination.rawValue).font(.subheadline.weight(.semibold))
-                Spacer()
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-            }.padding(.horizontal, 10).frame(minHeight: 42)
-                .background(surface, in: RoundedRectangle(cornerRadius: 13))
+        }
+    }
+
+    @ViewBuilder private var settings: some View {
+        Text("Thème").font(.caption).foregroundStyle(.secondary)
+        ForEach(WatchSchoolSnapshot.Theme.allCases) { theme in
+            settingChoice(theme.rawValue, selected: theme == appearance.theme,
+                          color: WatchSchoolPalette(theme: theme).accent) {
+                updateAppearance { $0.theme = theme }
+            }
+        }
+        Text("Fond").font(.caption).foregroundStyle(.secondary)
+        ForEach(WatchSchoolSnapshot.Background.allCases) { background in
+            settingChoice(background.rawValue, selected: background == appearance.background) {
+                updateAppearance { $0.background = background }
+            }
+        }
+        settingChoice("Animations", selected: appearance.animations) {
+            updateAppearance { $0.animations.toggle() }
+        }
+        if appearanceOverride != nil {
+            Button("Reprendre les réglages de l’iPhone") { onAppearance(nil) }
+                .font(.caption2).buttonStyle(.bordered)
+        }
+    }
+
+    private func settingChoice(_ title: String, selected: Bool, color: Color? = nil,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                if let color { Circle().fill(color).frame(width: 9, height: 9) }
+                Text(title).font(.caption)
+                Spacer(minLength: 4)
+                if selected { Image(systemName: "checkmark").font(.caption2).foregroundStyle(accent) }
+            }
+            .padding(.horizontal, 9).frame(minHeight: 40)
+            .background(surface, in: RoundedRectangle(cornerRadius: 10))
         }.buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func updateAppearance(_ update: (inout WatchSchoolSnapshot.Appearance) -> Void) {
+        var value = appearance
+        update(&value)
+        withAnimation(reduceMotion || !value.animations ? nil : .easeInOut(duration: 0.24)) {
+            onAppearance(value)
+        }
     }
 
     @ViewBuilder private var courses: some View {
@@ -213,6 +289,7 @@ struct WatchSchoolScreen: View {
                 arrow("chevron.left", label: "Période précédente", enabled: index > 0) {
                     periodID = periods[index - 1].id
                     gradeID = nil
+                    subject = nil
                 }
                 Spacer(minLength: 0)
                 Text(period.name).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
@@ -220,6 +297,7 @@ struct WatchSchoolScreen: View {
                 arrow("chevron.right", label: "Période suivante", enabled: index + 1 < periods.count) {
                     periodID = periods[index + 1].id
                     gradeID = nil
+                    subject = nil
                 }
             }
             if !period.average.isEmpty {
@@ -228,8 +306,41 @@ struct WatchSchoolScreen: View {
                     Text(period.average).font(.title3.bold()).foregroundStyle(accent)
                 }
             }
-            ForEach(period.grades) { grade in gradeRow(grade) }
+            gradeSelection(period)
         } else { empty("Aucune note dans la copie.") }
+    }
+
+    @ViewBuilder private func gradeSelection(_ period: WatchSchoolSnapshot.Period) -> some View {
+        HStack(spacing: 6) {
+            settingChoice("Matières", selected: subjectView) { subjectView = true }
+            settingChoice("Récentes", selected: !subjectView) { subjectView = false; subject = nil }
+        }
+        if !subjectView {
+            ForEach(period.grades) { gradeRow($0) }
+        } else if let subject {
+            Button("Toutes les matières") { self.subject = nil; gradeID = nil }
+                .font(.caption).buttonStyle(.plain).foregroundStyle(accent)
+            Text(subject).font(.subheadline.bold())
+            let grades = period.grades.filter { $0.subject == subject }
+            if grades.isEmpty { empty("Aucune évaluation enregistrée.") }
+            ForEach(grades) { gradeRow($0) }
+        } else {
+            let subjects = Set(period.grades.map(\.subject)).union((period.subjectAverages ?? []).map(\.subject))
+            if subjects.isEmpty { empty("Aucune matière enregistrée.") }
+            ForEach(subjects.sorted { $0.localizedCompare($1) == .orderedAscending }, id: \.self) { name in
+                let score = period.subjectAverages?.first { $0.subject == name }?.average ?? ""
+                Button { subject = name; gradeID = nil } label: {
+                    card {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(name).font(.caption.weight(.semibold))
+                            Spacer(minLength: 0)
+                            if !score.isEmpty { Text(score).font(.caption.weight(.semibold)).foregroundStyle(accent) }
+                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }.buttonStyle(.plain)
+            }
+        }
     }
 
     private func gradeRow(_ grade: WatchSchoolSnapshot.Grade) -> some View {
@@ -262,6 +373,7 @@ struct WatchSchoolScreen: View {
         VStack(alignment: .leading, spacing: 4, content: content)
             .frame(maxWidth: .infinity, alignment: .leading).padding(10)
             .background(surface, in: RoundedRectangle(cornerRadius: 13))
+            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(accent.opacity(0.12)))
     }
 
     private func empty(_ message: String) -> some View {
@@ -274,5 +386,61 @@ struct WatchSchoolScreen: View {
 
     private func time(_ date: Date) -> String {
         date.formatted(.dateTime.locale(locale).hour().minute())
+    }
+}
+
+private struct WatchSchoolPalette {
+    let accent: Color
+    let base: Color
+    let surface: Color
+
+    init(theme: WatchSchoolSnapshot.Theme) {
+        switch theme {
+        case .classic:
+            accent = Color(red: 0.39, green: 0.92, blue: 0.77)
+            base = Color(red: 0.035, green: 0.065, blue: 0.075)
+            surface = Color(red: 0.10, green: 0.15, blue: 0.17)
+        case .aero:
+            accent = Color(red: 0.46, green: 0.93, blue: 0.72)
+            base = Color(red: 0.02, green: 0.12, blue: 0.20)
+            surface = Color(red: 0.09, green: 0.22, blue: 0.29)
+        case .persona3:
+            accent = Color(red: 0.43, green: 0.83, blue: 1)
+            base = Color(red: 0.028, green: 0.06, blue: 0.18)
+            surface = Color(red: 0.095, green: 0.16, blue: 0.31)
+        case .persona4:
+            accent = Color(red: 1, green: 0.83, blue: 0.37)
+            base = Color(red: 0.15, green: 0.10, blue: 0.02)
+            surface = Color(red: 0.24, green: 0.18, blue: 0.07)
+        case .persona5:
+            accent = Color(red: 1, green: 0.40, blue: 0.45)
+            base = Color(red: 0.13, green: 0.025, blue: 0.045)
+            surface = Color(red: 0.23, green: 0.08, blue: 0.115)
+        }
+    }
+}
+
+private struct WatchSchoolBackground: View {
+    let palette: WatchSchoolPalette
+    let style: WatchSchoolSnapshot.Background
+
+    var body: some View {
+        ZStack {
+            palette.base
+            if style != .solid {
+                LinearGradient(colors: [palette.accent.opacity(0.20), .clear, .black.opacity(0.24)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            if style == .pattern {
+                Canvas { context, size in
+                    var lines = Path()
+                    for offset in stride(from: -size.height, through: size.width, by: 18) {
+                        lines.move(to: CGPoint(x: offset, y: 0))
+                        lines.addLine(to: CGPoint(x: offset + size.height, y: size.height))
+                    }
+                    context.stroke(lines, with: .color(palette.accent.opacity(0.15)), lineWidth: 2)
+                }
+            }
+        }.accessibilityHidden(true)
     }
 }

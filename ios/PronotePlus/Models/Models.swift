@@ -194,10 +194,12 @@ struct NotificationItem: Codable, Identifiable {
     let body: String
     let createdAt: String
     let isRead: Bool
+    var scheduleAlertKind: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, category, title, body
         case createdAt = "created_at"
         case isRead = "is_read"
+        case scheduleAlertKind = "schedule_alert_kind"
     }
 }
