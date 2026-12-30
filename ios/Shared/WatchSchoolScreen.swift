@@ -40,7 +40,7 @@ struct WatchSchoolScreen: View {
     private var royal: Bool { appearance.theme == .persona5royal }
     private var headerLift: CGFloat {
         #if os(watchOS)
-        12
+        18
         #else
         0
         #endif
@@ -75,9 +75,9 @@ struct WatchSchoolScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 10).padding(.bottom, 2)
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 5) {
+                    header
                     switch visiblePage {
                     case .home: home
                     case .courses: courses
@@ -131,24 +131,15 @@ struct WatchSchoolScreen: View {
                 Button { navigate(.home) } label: {
                     Image(systemName: "chevron.left").font(.body.weight(.semibold))
                         .frame(width: 44, height: 44).contentShape(Rectangle())
-                        .background(surface.opacity(0.7), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(accent)
                 .accessibilityLabel("Accueil")
             }
             Text(royal ? visiblePage.rawValue.uppercased() : visiblePage.rawValue)
-                .font(.system(.headline, design: royal ? .monospaced : .default, weight: royal ? .heavy : .semibold))
+                .font(.system(.subheadline, design: royal ? .monospaced : .default, weight: royal ? .heavy : .semibold))
                 .lineLimit(1).minimumScaleFactor(0.75).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            if visiblePage == .home {
-                Button { navigate(.settings) } label: {
-                    Image(systemName: "gearshape").frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(accent)
-                .accessibilityLabel("Réglages")
-            }
         }
     }
 

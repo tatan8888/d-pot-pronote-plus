@@ -247,8 +247,8 @@ private struct DayEndComplication: Widget {
 @main
 struct PronoteWatchWidgets: WidgetBundle {
     var body: some Widget {
+        CurrentAndNextComplication()
         NextLessonComplication()
         DayEndComplication()
-        CurrentAndNextComplication()
     }
 }
